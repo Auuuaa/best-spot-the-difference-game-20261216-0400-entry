@@ -1,18 +1,13 @@
-// Synthesized gallery sounds for The Porcelain Menagerie.
-//
-// No audio files: a soft glass chime for a find (rising with the combo
-// streak), a low wooden thock for a wrong guess, a breath of ivory for the
-// hint, a small music-box fanfare for a completed diorama, and a barely
-// there room tone of filtered noise under it all. Everything is created
-// lazily on the first user gesture, as browsers require.
+// audio.js — every sound is synthesised live with WebAudio: a chime that
+// climbs with your combo, a soft thud for a wrong guess, a harp gliss for
+// hints, and the low clickety-clack of the train under it all.
+'use strict';
 
-export class GalleryAudio {
-  constructor() {
-    this.ctx = null;
-    this.master = null;
-    this.muted = false;
-    this.ambience = null;
-  }
+const TrainAudio = {
+  ctx: null,
+  master: null,
+  muted: false,
+  ambienceTimer: null,
 
   ensure() {
     if (this.ctx) {
@@ -23,42 +18,38 @@ export class GalleryAudio {
     if (!AC) return false;
     this.ctx = new AC();
     this.master = this.ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.85;
+    this.master.gain.value = this.muted ? 0 : 0.9;
     this.master.connect(this.ctx.destination);
+    this.startAmbience();
     return true;
-  }
+  },
 
   setMuted(muted) {
     this.muted = muted;
     if (this.master) {
-      this.master.gain.setTargetAtTime(muted ? 0 : 0.85, this.ctx.currentTime, 0.03);
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.9, this.ctx.currentTime, 0.05);
     }
-  }
+  },
 
-  // One enveloped oscillator note with a gentle lowpass, bell-like.
-  tone(freq, delay, dur, type, vol, slideTo) {
-    if (!this.ensure()) return;
-    const t0 = this.ctx.currentTime + (delay || 0);
+  tone(freq, at, dur, type, gain, slideTo) {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime + at;
     const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    const filter = this.ctx.createBiquadFilter();
+    const env = this.ctx.createGain();
     osc.type = type || 'sine';
     osc.frequency.setValueAtTime(freq, t0);
     if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
-    filter.type = 'lowpass';
-    filter.frequency.value = 4200;
-    gain.gain.setValueAtTime(0, t0);
-    gain.gain.linearRampToValueAtTime(vol || 0.16, t0 + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(filter).connect(gain).connect(this.master);
+    env.gain.setValueAtTime(0, t0);
+    env.gain.linearRampToValueAtTime(gain || 0.16, t0 + 0.012);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(env).connect(this.master);
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
-  }
+  },
 
-  // A short burst of filtered noise — page turns, glass taps, thocks.
-  noise(delay, dur, freq, vol) {
-    if (!this.ensure()) return;
-    const t0 = this.ctx.currentTime + (delay || 0);
+  noiseBurst(at, dur, freq, gain) {
+    if (!this.ctx) return;
+    const t0 = this.ctx.currentTime + at;
     const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
     const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -69,89 +60,71 @@ export class GalleryAudio {
     filter.type = 'bandpass';
     filter.frequency.value = freq;
     filter.Q.value = 1.1;
-    const gain = this.ctx.createGain();
-    gain.gain.value = vol;
-    src.connect(filter).connect(gain).connect(this.master);
+    const env = this.ctx.createGain();
+    env.gain.value = gain;
+    src.connect(filter).connect(env).connect(this.master);
     src.start(t0);
-  }
+  },
 
-  // Found a lie: two glass notes, the second climbing with the streak.
-  found(streak) {
-    const step = Math.min(streak || 0, 10);
-    const base = 659.25 * Math.pow(2, step / 12); // E5 upward
-    this.tone(base, 0, 0.34, 'sine', 0.17);
-    this.tone(base * 1.5, 0.07, 0.42, 'sine', 0.15);
-    this.tone(base * 3, 0.07, 0.2, 'sine', 0.045);
-    this.noise(0, 0.06, 5200, 0.05);
-  }
+  // A find rings a bell whose pitch climbs the pentatonic ladder with combo.
+  found(combo) {
+    if (!this.ensure()) return;
+    const ladder = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51];
+    const base = ladder[Math.min(combo, ladder.length - 1)];
+    this.tone(base, 0, 0.5, 'sine', 0.20);
+    this.tone(base * 2, 0.02, 0.34, 'sine', 0.07);
+    this.tone(base * 1.5, 0.09, 0.42, 'triangle', 0.12);
+    this.noiseBurst(0, 0.08, 5200, 0.05);
+  },
 
-  // Wrong guess: a dull thock and a soft descending buzz.
-  miss() {
-    this.noise(0, 0.1, 420, 0.16);
-    this.tone(196, 0, 0.22, 'triangle', 0.12, 147);
-  }
+  wrong() {
+    if (!this.ensure()) return;
+    this.tone(150, 0, 0.22, 'triangle', 0.18, 92);
+    this.noiseBurst(0, 0.1, 420, 0.10);
+  },
 
-  // Hint: a breathy ivory shimmer.
   hint() {
-    this.tone(1174.66, 0, 0.5, 'sine', 0.07, 1567.98);
-    this.tone(587.33, 0.05, 0.55, 'sine', 0.05);
-    this.noise(0, 0.3, 3400, 0.025);
-  }
-
-  click() {
-    this.noise(0, 0.045, 2600, 0.07);
-    this.tone(880, 0, 0.09, 'sine', 0.05);
-  }
-
-  // Diorama complete: a music-box arpeggio in C major.
-  fanfare() {
-    const notes = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5, 1318.5];
-    notes.forEach((f, i) => {
-      this.tone(f, i * 0.13, 0.55, 'sine', 0.15);
-      this.tone(f * 2, i * 0.13, 0.3, 'sine', 0.04);
+    if (!this.ensure()) return;
+    [659.25, 783.99, 987.77, 1318.51].forEach((f, i) => {
+      this.tone(f, i * 0.09, 0.55, 'sine', 0.10);
     });
-    this.noise(0.1, 0.5, 6000, 0.02);
-  }
-
-  // Time ran out: two low, kind notes.
-  lose() {
-    this.tone(392, 0, 0.5, 'triangle', 0.13);
-    this.tone(311.13, 0.28, 0.8, 'triangle', 0.13);
-  }
+  },
 
   tick() {
-    this.tone(1046.5, 0, 0.07, 'sine', 0.06);
-  }
+    if (!this.ctx) return;
+    this.tone(1180, 0, 0.06, 'square', 0.035);
+  },
 
-  // Gallery room tone: looped filtered noise at whisper level, with a slow
-  // swell. Started once, silenced by the mute toggle.
+  sceneComplete() {
+    if (!this.ensure()) return;
+    [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5].forEach((f, i) => {
+      this.tone(f, i * 0.13, 0.6, 'triangle', 0.15);
+    });
+    this.noiseBurst(0.1, 0.5, 7000, 0.04);
+  },
+
+  journeyComplete() {
+    if (!this.ensure()) return;
+    [392, 523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98].forEach((f, i) => {
+      this.tone(f, i * 0.16, 0.9, 'triangle', 0.16);
+      this.tone(f / 2, i * 0.16, 0.9, 'sine', 0.08);
+    });
+    // a cheerful two-tone whistle as the train rolls in
+    this.tone(659.25, 1.25, 0.7, 'sine', 0.10);
+    this.tone(830.61, 1.25, 0.7, 'sine', 0.08);
+  },
+
+  // Low rumble + rail joints, looping quietly under the hunt.
   startAmbience() {
-    if (!this.ensure() || this.ambience) return;
-    const len = this.ctx.sampleRate * 3;
-    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    let last = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      last = (last + 0.02 * white) / 1.02; // brown-ish drift
-      data[i] = last * 3.2;
-    }
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    src.loop = true;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 420;
-    const gain = this.ctx.createGain();
-    gain.gain.value = 0.035;
-    const lfo = this.ctx.createOscillator();
-    lfo.frequency.value = 0.07;
-    const lfoGain = this.ctx.createGain();
-    lfoGain.gain.value = 0.012;
-    lfo.connect(lfoGain).connect(gain.gain);
-    src.connect(filter).connect(gain).connect(this.master);
-    src.start();
-    lfo.start();
-    this.ambience = { src, lfo };
-  }
-}
+    if (!this.ctx || this.ambienceTimer) return;
+    const rumble = () => {
+      if (!this.ctx) return;
+      this.noiseBurst(0, 0.09, 240, 0.10);
+      this.noiseBurst(0.14, 0.09, 200, 0.085);
+      this.noiseBurst(0.62, 0.09, 240, 0.10);
+      this.noiseBurst(0.76, 0.09, 200, 0.085);
+    };
+    rumble();
+    this.ambienceTimer = setInterval(rumble, 1250);
+  },
+};

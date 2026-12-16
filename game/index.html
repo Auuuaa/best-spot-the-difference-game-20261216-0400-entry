@@ -3,20 +3,107 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Porcelain Menagerie — seven glass dioramas, ninety-one quiet lies, one ivory lens</title>
-<meta name="description" content="A spot-the-difference museum. Seven hand-painted glass dioramas — jungle, oasis, arctic, savanna, midnight forest, puffin coast and high pine — each painted twice, the twin lying thirteen quiet ways.">
+<title>Seven Stations of the Night Train — a spot-the-difference journey</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main class="museum-shell">
-  <canvas id="stage" width="1280" height="720" aria-label="The Porcelain Menagerie spot-the-difference game canvas"></canvas>
-  <p class="sr-only">
-    Two near-identical painted dioramas sit side by side in glass cases. Click a difference
-    in either case to mark it with a gold ring. Press H for an ivory-lens hint, hold L or the
-    right mouse button for the magnifying lens, P to pause, R to restart the diorama,
-    1 to 7 to visit an unlocked diorama, M to mute, and Escape to return to the gallery menu.
-  </p>
-</main>
-<script type="module" src="src/main.js"></script>
+<div id="page">
+  <header id="masthead">
+    <div id="title-block">
+      <h1>Seven Stations of the Night Train</h1>
+      <p id="tagline">Ninety-one differences hide between dusk and dawn. Click either picture to mark one.</p>
+    </div>
+    <div id="ticket" aria-label="Journey ticket">
+      <span id="ticket-route">DUSK&nbsp;→&nbsp;DAWN</span>
+      <span id="ticket-seat">CAR 7 · BERTH 9</span>
+    </div>
+  </header>
+
+  <section id="hud" aria-label="Game status">
+    <div class="hud-cell" id="hud-scene">
+      <span class="hud-label">Station</span>
+      <strong id="scene-name">—</strong>
+      <span id="scene-sub"></span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">Found</span>
+      <strong><span id="found-count">0</span> / <span id="total-count">13</span></strong>
+      <span id="remain-text">13 still hiding</span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">Score</span>
+      <strong id="score">0</strong>
+      <span id="combo-text">combo ×1</span>
+    </div>
+    <div class="hud-cell" id="hud-time">
+      <span class="hud-label">Next station in</span>
+      <strong id="timer">5:00</strong>
+      <span id="timer-bar-wrap"><span id="timer-bar"></span></span>
+    </div>
+    <div class="hud-cell">
+      <span class="hud-label">Hints</span>
+      <strong id="hints-left">3</strong>
+      <span>press H for a clue</span>
+    </div>
+  </section>
+
+  <div id="progress-row" aria-hidden="true">
+    <div id="station-dots"></div>
+    <div id="diff-dots"></div>
+  </div>
+
+  <main id="stage">
+    <figure class="panel-frame">
+      <canvas id="panel-left" width="1120" height="840"></canvas>
+      <figcaption>THE NIGHT AS IT WAS</figcaption>
+    </figure>
+    <div id="versus" aria-hidden="true">✦</div>
+    <figure class="panel-frame">
+      <canvas id="panel-right" width="1120" height="840"></canvas>
+      <figcaption>THE NIGHT AS IT IS</figcaption>
+    </figure>
+    <canvas id="lens" width="1120" height="840" aria-hidden="true"></canvas>
+    <div id="toast" role="status"></div>
+
+    <div id="overlay" hidden>
+      <div id="overlay-card">
+        <h2 id="overlay-title"></h2>
+        <p id="overlay-body"></p>
+        <div id="overlay-actions"></div>
+      </div>
+    </div>
+
+    <div id="gallery" hidden>
+      <h2>Choose your station</h2>
+      <p>Seven stops, thirteen differences at every one. Finished stations keep their gold star.</p>
+      <div id="gallery-grid"></div>
+      <button id="gallery-close" class="btn">Back to the hunt (Esc)</button>
+    </div>
+  </main>
+
+  <nav id="controls" aria-label="Game controls">
+    <button id="btn-hint" class="btn">✦ Hint <kbd>H</kbd></button>
+    <button id="btn-lens" class="btn">◎ Lens <kbd>hold L</kbd></button>
+    <button id="btn-prev" class="btn">← Prev station</button>
+    <button id="btn-gallery" class="btn">▦ Stations <kbd>Esc</kbd></button>
+    <button id="btn-next" class="btn">Next station →</button>
+    <button id="btn-pause" class="btn">❚❚ Pause <kbd>P</kbd></button>
+    <button id="btn-restart" class="btn">↻ Restart <kbd>R</kbd></button>
+    <button id="btn-mute" class="btn">♪ Sound <kbd>M</kbd></button>
+  </nav>
+
+  <footer id="footline">
+    Click either picture to mark a difference · wrong clicks cost 25 points and 3 seconds ·
+    hold <kbd>L</kbd> or right-click for the brass lens · hints cost 60 points
+  </footer>
+</div>
+
+<script src="src/rng.js"></script>
+<script src="src/paint.js"></script>
+<script src="src/critters.js"></script>
+<script src="src/cars.js"></script>
+<script src="src/stations.js"></script>
+<script src="src/audio.js"></script>
+<script src="src/main.js"></script>
 </body>
 </html>

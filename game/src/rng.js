@@ -1,54 +1,56 @@
-// Seeded randomness for The Porcelain Menagerie.
-//
-// Every diorama is painted from a fixed seed, so the original and its twin
-// share exactly the same brushwork — the only differences on the glass are
-// the thirteen deliberate lies. Screenshot mode uses the same seeds, so the
-// judge sees the identical painting a player sees.
+// rng.js — deterministic seeds so both panels of a scene share one world.
+// The left picture and its twin are painted from the same seed; only the
+// planned differences are allowed to disagree.
+'use strict';
 
-export function hashText(text) {
-  let h = 0x811c9dc5;
-  const s = String(text);
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return h >>> 0;
-}
+const PANEL_W = 560;
+const PANEL_H = 420;
 
-// Small fast generator (mulberry32 family) with the handful of helpers the
-// painters actually use: range, int, pick, chance.
-export class GalleryRng {
-  constructor(seed) {
-    this.state = (typeof seed === 'string' ? hashText(seed) : seed >>> 0) || 0x9e3779b9;
-  }
-
-  next() {
-    this.state = (this.state + 0x6d2b79f5) >>> 0;
-    let t = this.state;
+// mulberry32: tiny, fast, and stable across browsers.
+function makeRng(seed) {
+  let state = seed >>> 0;
+  return function next() {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  }
+  };
+}
 
-  range(min, max) {
-    return min + this.next() * (max - min);
+// A named stream: painters ask for "stars" or "grain" and always get the
+// same sequence, whatever order the rest of the scene painted in.
+function rngStream(seed, salt) {
+  let h = seed >>> 0;
+  for (let i = 0; i < salt.length; i++) {
+    h = Math.imul(h ^ salt.charCodeAt(i), 0x01000193) >>> 0;
   }
+  return makeRng(h);
+}
 
-  int(min, max) {
-    return min + Math.floor(this.next() * (max - min + 1));
-  }
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
 
-  pick(list) {
-    return list[Math.floor(this.next() * list.length)];
-  }
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
 
-  chance(p) {
-    return this.next() < p;
-  }
+// Range helper bound to an rng: r.range(2, 5), r.pick([...]), r.int(1, 6).
+function dice(rng) {
+  return {
+    next: rng,
+    range(lo, hi) { return lo + rng() * (hi - lo); },
+    int(lo, hi) { return lo + Math.floor(rng() * (hi - lo + 1)); },
+    pick(list) { return list[Math.floor(rng() * list.length)]; },
+    chance(p) { return rng() < p; },
+  };
+}
 
-  // A jittered point inside a box — handy for scattering stars, spores,
-  // petals and other quiet background texture.
-  scatter(x, y, w, h) {
-    return [x + this.next() * w, y + this.next() * h];
-  }
+// Format seconds as m:ss for the departure-board timer.
+function clockText(totalSeconds) {
+  const s = Math.max(0, Math.ceil(totalSeconds));
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return m + ':' + String(rest).padStart(2, '0');
 }
