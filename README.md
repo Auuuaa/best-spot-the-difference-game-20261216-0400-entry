@@ -1,71 +1,63 @@
-# Seven Stations of the Night Train
+# Neon Harbor Night Market — Spot the Difference
 
-[![make.fun bounty](https://make.fun/badge/best-spot-the-difference-game-20261216-0400.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400)
-[![rank](https://make.fun/badge/best-spot-the-difference-game-20261216-0400/Auuuaa/best-spot-the-difference-game-20261216-0400-entry/rank.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400)
-[![reward](https://make.fun/badge/best-spot-the-difference-game-20261216-0400/Auuuaa/best-spot-the-difference-game-20261216-0400-entry/reward.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400)
+[![make.fun bounty](https://make.fun/badge/best-spot-the-difference-game-20261216-0400.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400?utm_source=github&utm_medium=readme&utm_campaign=best-spot-the-difference-game-20261216-0400)
+[![rank](https://make.fun/badge/best-spot-the-difference-game-20261216-0400/Auuuaa/best-spot-the-difference-game-20261216-0400-entry/rank.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400?utm_source=github&utm_medium=readme&utm_campaign=best-spot-the-difference-game-20261216-0400)
+[![reward](https://make.fun/badge/best-spot-the-difference-game-20261216-0400/Auuuaa/best-spot-the-difference-game-20261216-0400-entry/reward.svg)](https://make.fun/c/best-spot-the-difference-game-20261216-0400?utm_source=github&utm_medium=readme&utm_campaign=best-spot-the-difference-game-20261216-0400)
 
-**Ninety-one differences hide between dusk and dawn.** Ride a lamplit night
-train through seven hand-painted carriages and stations; at every stop the
-night has quietly rearranged thirteen things — a moon changed shape, a
-teapot changed colour, a snowman's carrot points the other way. Find them
-all before the train leaves.
-
-Entered in the make.fun bounty
-[Make the best spot the difference game](https://make.fun/c/best-spot-the-difference-game-20261216-0400).
-
-## The seven stations
-
-1. **Berth No. 9 — Sleeper Cabin** · the cat conductor dreams of timetables
-2. **The Dining Car at Midnight** · fox serves; owl judges the cake
-3. **The Observatory Dome** · a mouse maps the midnight sky
-4. **The Luggage Van** · every suitcase keeps a secret
-5. **The Signal Box** · an owl keeps the midnight line safe
-6. **Snowfall Platform** · penguin, bear, and the last train home
-7. **Dawn at the Terminus** · home again, ninety-one differences later
-
-Each station hides **13 fair differences** (91 in total): colour swaps,
-missing and extra objects, changed counts, flipped signs and signals,
-re-patterned pillows and spectacles — drawn into the scene, never pasted on.
+Rain is drumming on the awnings, neon signs are bleeding into the wet
+pavement, and somewhere between the ramen steam and the harbour bells,
+**104 differences** are hiding. Eight stalls, thirteen secrets each —
+can you find them all before the last ferry leaves?
 
 ## How to play
 
-- **Click either picture** to mark a difference. Found differences ring
-  green with a check badge on both panels; the counter shows how many remain.
-- **Combo streaks** pay more: each consecutive find is worth 100 + 25 per
-  combo step. A wrong click breaks the combo and costs 25 points and
-  3 seconds.
-- **The departure clock** counts down per station (5:00 down to 3:30 as the
-  night deepens) and turns red under 30 seconds. Leftover time pays a bonus.
-- **Hints** (3 per station, −60 points) whisper a poetic clue and pulse a
-  gold ring around the hiding place.
-- **The brass lens**: hold `L` or right-click to magnify either picture.
-- Keys: `H` hint · `L` lens · `P` pause · `R` restart · `M` mute ·
-  `Esc` station gallery. Finished stations earn a gold star in the gallery.
+Two near-identical pictures of a stall sit side by side. **Click either
+picture** where they differ and the find is ringed on both, with a big
+counter ticking down how many are left. A wrong tap costs 5 seconds and
+breaks your combo; quick finds chain into combo multipliers and rising
+chimes. Spend a limited stock of hints to make one hiding spot glimmer,
+toggle the magnifier lens to inspect the clutter, and clear each stall
+before its clock runs out to earn stars and unlock the next.
 
-## Craft
+Keyboard hunting works too: arrow keys move the crosshair, Enter marks,
+**H** hints, **L** toggles the lens, **1–8** jump between stalls,
+**P** pauses, **R** restarts, **M** mutes the rain.
 
-- **All art is procedural canvas painting** — layered gradients, lamplight
-  glows, grain and vignette, animal passengers drawn path by path. There are
-  no image assets. Both panels paint from one deterministic seed, so the twin
-  differs *only* where a planned difference says so.
-- **All sound is synthesised WebAudio**: a bell that climbs the pentatonic
-  ladder with your combo, a soft thud for wrong guesses, a harp gliss for
-  hints, a two-tone whistle at dawn, and the clickety-clack of the rails
-  under it all.
-- **Zero dependencies, zero network.** Static files under `game/`; open
-  `game/index.html` in desktop Chrome and play offline.
+## The eight stalls
 
-## Layout
+1. **Ramen Stall** — steam, bowls and a cat in a changing hat
+2. **Lantern Alley** — paper moons, kites and a festival mask
+3. **Fish Market** — crabs, shells and straight-off-the-boat colour swaps
+4. **Arcade Pier** — pixel cabinets, prize tickets and a brass key
+5. **Tea House** — teapots, moon tags and quiet green neon
+6. **Umbrella Repair** — patterns that swap while the rain keeps falling
+7. **Ferry Dock** — tickets, model sails and the last harbour bell
+8. **Rooftop Shrine Market** — drums, wishes and the hardest hunt of the night
 
-- `game/index.html`, `game/style.css` — brass-and-midnight poster UI
-- `game/src/rng.js` — deterministic seeds shared by both panels
-- `game/src/paint.js` — the paintbox: sky, lamplight, furniture, props
-- `game/src/critters.js` — the animal passengers
-- `game/src/cars.js` — sleeper, dining, observatory, luggage scenes
-- `game/src/stations.js` — signal box, snowy platform, dawn terminus
-- `game/src/audio.js` — synthesised chimes and train ambience
-- `game/src/main.js` — hunt logic: clicking, combo, lens, hints, gallery
-- `main.ts` — hands `game/` + `screenshots/` in and writes the dossier
-- `screenshots/` — four real renders of the game mid-hunt
+Differences are woven into the scene itself: lantern colours, sign-tag
+letters, umbrella patterns, clock hands, kite-tail bow counts, ticket
+numbers, critter hats and paper boats adrift in the puddles.
 
-MIT licensed. All aboard.
+## Running it
+
+The game is plain static files — serve `game/` with any static server and
+open `index.html` in a desktop browser. No build step, no network, no
+assets: every stall is painted in code and every sound is synthesised
+with WebAudio. Progress (unlocks, stars, best score) is kept in
+localStorage.
+
+`node main.ts` hands the entry in: it copies `game/` and `screenshots/`
+to the output directory and writes `dossier.json` via the vendored
+make.fun library.
+
+## Source layout
+
+- `game/src/levels.js` — the eight stall specs and their 104 differences
+- `game/src/painters.js` — one painter per hunted object kind
+- `game/src/scene.js` — renders a stall panel (skyline, awning, shelves, rain)
+- `game/src/main.js` — game state, markers, lens, hint pulse, screenshot mode
+- `game/src/hud.js` — remaining counter, timer bar, level rail
+- `game/src/input.js` — pointer and keyboard hunting
+- `game/src/audio.js` — synthesised chimes, buzzes and rain ambience
+
+MIT licensed — see `LICENSE`.
