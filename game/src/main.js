@@ -1,732 +1,1000 @@
-// The Midnight Bakery: Spot the Crumbs
-// A spot-the-difference game in six hand-painted bakery rooms. Each run deals
-// a seeded subset of a scene's fourteen possible changes; find them all by
-// mouse or keyboard, ask Miso the cat for a hint when stuck, and use the
-// magnifier lens for the sneaky ones. Fully offline, no assets.
+// The Porcelain Menagerie — seven glass dioramas, ninety-one quiet lies,
+// one ivory lens.
+//
+// A spot-the-difference museum. Each diorama is painted twice behind glass
+// on a dark gallery wall: the original on the left pedestal, its twin on
+// the right, lying thirteen quiet ways. Click a lie in either case to ring
+// it in gold. Combo streaks raise the chime and the score; wrong guesses
+// cost time; the ivory lens hints and magnifies. Finish a diorama to earn
+// stars and unlock the next case in the gallery.
+//
+// Fully static and offline: canvas painting, WebAudio synthesis, no assets.
 
-import { SCENES, PANEL_W, PANEL_H, sceneByIndex } from './scenes.js';
-import { CrumbRng, freshSeed } from './rng.js';
-import { BakeryAudio } from './audio.js';
-import {
-  SERIF, SANS, HAND, roundedRect, fillRound, circle, ellipse, strokeLine,
-  label, verticalGradient, glowDot, drawCat,
-} from './paint.js';
+import { PW, PH, SERIF, SANS, rgba, clamp, lerp } from './paint.js';
+import { LEVELS, TOTAL_DIFFS, renderPanel } from './dioramas.js';
+import { GalleryAudio } from './audio.js';
 
-const VIEW_W = 1280;
-const VIEW_H = 720;
-const PANEL_Y = 112;
-const LEFT_X = 36;
-const RIGHT_X = 664;
-const DIFFICULTIES = [
-  { name: 'Casual', count: 7, hints: 5 },
-  { name: 'Baker', count: 10, hints: 3 },
-  { name: 'Master', count: 12, hints: 2 },
-];
-const SHOT_SETUPS = {
-  1: { scene: 0, dealt: [0, 1, 2, 3, 4, 5, 6, 7, 8, 11], found: 4, seconds: 74, score: 1850, streak: 3, hint: false },
-  2: { scene: 1, dealt: [0, 1, 2, 3, 4, 5, 7, 8, 9, 11], found: 3, seconds: 96, score: 1240, streak: 2, hint: true, hintAt: 5 },
-  3: { scene: 4, dealt: [2, 5, 0, 9, 12, 1, 4, 7, 11, 13], found: 5, seconds: 121, score: 2380, streak: 4, hint: false },
-  4: { scene: 5, dealt: [0, 1, 2, 3, 4, 6, 8, 9, 10, 13], found: 4, seconds: 88, score: 1960, streak: 3, hint: false },
-};
+const W = 1280;
+const H = 720;
+const PANEL_Y = 94;
+const PANEL_X = [34, 686];
+const STORE_KEY = 'porcelain-menagerie-v1';
 
 const canvas = document.getElementById('stage');
 const ctx = canvas.getContext('2d');
-const leftCanvas = document.createElement('canvas');
-const rightCanvas = document.createElement('canvas');
-leftCanvas.width = rightCanvas.width = PANEL_W;
-leftCanvas.height = rightCanvas.height = PANEL_H;
-const audio = new BakeryAudio();
+const audio = new GalleryAudio();
 
-const params = new URLSearchParams(window.location.search);
-const shotId = params.get('shot');
-const shotMode = shotId !== null && SHOT_SETUPS[shotId] !== undefined;
-
+// ---------------------------------------------------------------- state
 const game = {
-  mode: 'title',
-  sceneIndex: 0,
-  difficultyIndex: 1,
-  dealt: [],
-  foundIds: new Set(),
+  screen: 'menu', // menu | playing | paused | won | lost
+  levelIndex: 0,
+  unlocked: 1,
+  stars: {},
+  best: {},
+  found: new Set(),
   score: 0,
-  streak: 0,
-  bestStreak: 0,
-  guesses: 0,
-  correct: 0,
+  combo: 0,
+  bestCombo: 0,
+  wrong: 0,
   hintsLeft: 3,
-  hintDiff: null,
+  hintsUsed: 0,
+  timeLeft: 0,
+  elapsed: 0,
+  hintId: null,
   hintUntil: 0,
-  startedAt: 0,
-  elapsedBeforePause: 0,
-  frozenSeconds: null,
-  message: '',
-  messageUntil: 0,
-  wrongMarks: [],
-  particles: [],
-  floaters: [],
+  lens: false,
+  lensHeld: false,
+  muted: false,
   shakeUntil: 0,
+  marks: [], // wrong-guess X marks {panel,x,y,until}
+  bursts: [], // gold particle bursts {panel,x,y,t0}
+  lastLabel: '',
+  lastLabelAt: 0,
+  message: '',
+  winStats: null,
+  shot: 0,
   mouse: { x: -100, y: -100, down: false },
-  crosshair: { side: 0, x: PANEL_W / 2, y: PANEL_H / 2, active: false },
-  magnifier: false,
-  shiftHeld: false,
-  buttons: [],
-  seed: freshSeed(),
-  completedAt: 0,
-  stars: 0,
+  panels: [null, null],
+  thumbs: [],
+  totalScore: 0,
 };
 
 function loadProgress() {
   try {
-    return JSON.parse(window.localStorage.getItem('midnight-bakery-progress') || '{}');
+    const raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    game.unlocked = clamp(data.unlocked || 1, 1, LEVELS.length);
+    game.stars = data.stars || {};
+    game.best = data.best || {};
+    game.totalScore = data.totalScore || 0;
   } catch (err) {
-    return {};
+    // Private mode or a locked-down browser: play without saving.
   }
 }
-function saveProgress(progress) {
+
+function saveProgress() {
+  if (game.shot) return;
   try {
-    window.localStorage.setItem('midnight-bakery-progress', JSON.stringify(progress));
+    localStorage.setItem(STORE_KEY, JSON.stringify({
+      unlocked: game.unlocked,
+      stars: game.stars,
+      best: game.best,
+      totalScore: game.totalScore,
+    }));
   } catch (err) {
-    // storage may be unavailable; the game plays on regardless
+    // Saving is a courtesy, never a requirement.
   }
 }
-const progress = loadProgress();
 
-function currentScene() {
-  return sceneByIndex(game.sceneIndex);
-}
-function difficulty() {
-  return DIFFICULTIES[game.difficultyIndex];
-}
-function remainingCount() {
-  return game.dealt.length - game.foundIds.size;
-}
-function elapsedSeconds(now) {
-  if (game.frozenSeconds !== null) return game.frozenSeconds;
-  if (game.mode === 'play') return game.elapsedBeforePause + (now - game.startedAt) / 1000;
-  return game.elapsedBeforePause;
-}
-function formatTime(seconds) {
-  const total = Math.max(0, Math.floor(seconds));
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return m + ':' + String(s).padStart(2, '0');
-}
-function accuracyPercent() {
-  if (game.guesses === 0) return 100;
-  return Math.round((game.correct / game.guesses) * 100);
+function level() {
+  return LEVELS[game.levelIndex];
 }
 
-function dealRun(sceneIndex, seed) {
-  game.sceneIndex = sceneIndex;
-  game.seed = seed;
-  const rng = new CrumbRng(seed);
-  game.dealt = rng.deal(currentScene().diffs, difficulty().count);
-  resetRunState();
-}
-function resetRunState() {
-  game.foundIds = new Set();
+function startLevel(index) {
+  game.levelIndex = clamp(index, 0, LEVELS.length - 1);
+  const lv = level();
+  game.panels = [renderPanel(lv, false), renderPanel(lv, true)];
+  game.found = new Set();
   game.score = 0;
-  game.streak = 0;
-  game.bestStreak = 0;
-  game.guesses = 0;
-  game.correct = 0;
-  game.hintsLeft = difficulty().hints;
-  game.hintDiff = null;
-  game.wrongMarks = [];
-  game.particles = [];
-  game.floaters = [];
-  game.elapsedBeforePause = 0;
-  game.frozenSeconds = null;
-  game.startedAt = performance.now();
-  game.message = 'Find ' + game.dealt.length + ' differences. Click either picture!';
-  game.messageUntil = performance.now() + 4200;
-}
-function startPlay(sceneIndex) {
-  dealRun(sceneIndex, freshSeed());
-  game.mode = 'play';
-  audio.playShuffle();
-}
-function remixRun() {
-  dealRun(game.sceneIndex, freshSeed());
-  game.mode = 'play';
-  audio.playShuffle();
-}
-function setupShot() {
-  const setup = SHOT_SETUPS[shotId];
-  game.sceneIndex = setup.scene;
-  game.difficultyIndex = 1;
-  const scene = currentScene();
-  game.dealt = setup.dealt.map((i) => scene.diffs[i]);
-  resetRunState();
-  for (let i = 0; i < setup.found; i++) game.foundIds.add(game.dealt[i].id);
-  game.score = setup.score;
-  game.streak = setup.streak;
-  game.bestStreak = setup.streak;
-  game.guesses = setup.found + 1;
-  game.correct = setup.found;
-  game.frozenSeconds = setup.seconds;
-  game.message = game.dealt[setup.found - 1].label;
-  game.messageUntil = Number.POSITIVE_INFINITY;
-  if (setup.hint) {
-    game.hintDiff = game.dealt[setup.hintAt === undefined ? setup.found : setup.hintAt];
-    game.hintUntil = Number.POSITIVE_INFINITY;
-    game.hintsLeft = 2;
-  }
-  game.mode = 'play';
+  game.combo = 0;
+  game.bestCombo = 0;
+  game.wrong = 0;
+  game.hintsLeft = 3;
+  game.hintsUsed = 0;
+  game.timeLeft = lv.time;
+  game.elapsed = 0;
+  game.hintId = null;
+  game.marks = [];
+  game.bursts = [];
+  game.lastLabel = '';
+  game.message = 'Thirteen quiet lies hide in the twin.';
+  game.screen = 'playing';
 }
 
-function panelOrigin(side) {
-  return side === 0 ? LEFT_X : RIGHT_X;
-}
-function toPanelCoords(px, py) {
-  if (py < PANEL_Y || py > PANEL_Y + PANEL_H) return null;
-  if (px >= LEFT_X && px <= LEFT_X + PANEL_W) return { side: 0, x: px - LEFT_X, y: py - PANEL_Y };
-  if (px >= RIGHT_X && px <= RIGHT_X + PANEL_W) return { side: 1, x: px - RIGHT_X, y: py - PANEL_Y };
-  return null;
-}
-
-function burstCrumbs(side, x, y) {
-  const ox = panelOrigin(side) + x;
-  const oy = PANEL_Y + y;
-  const colors = ['#f2d98a', '#e8b64c', '#fff3d0', '#d99a4e', '#f2a8c0'];
-  for (let i = 0; i < 26; i++) {
-    const angle = (i / 26) * Math.PI * 2 + Math.random() * 0.4;
-    const speed = 40 + Math.random() * 130;
-    game.particles.push({
-      x: ox, y: oy,
-      vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed - 60,
-      life: 0, maxLife: 0.7 + Math.random() * 0.5,
-      size: 2 + Math.random() * 3.6,
-      color: colors[i % colors.length],
-    });
-  }
+// ---------------------------------------------------------------- helpers
+function text(str, x, y, font, color, align) {
+  ctx.font = font;
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(str, x, y);
 }
 
-function guessAt(side, x, y) {
-  if (game.mode !== 'play' || shotMode) return;
-  const hit = game.dealt.find((diff) => {
-    if (game.foundIds.has(diff.id)) return false;
-    const dx = x - diff.x;
-    const dy = y - diff.y;
-    return dx * dx + dy * dy <= (diff.r + 12) * (diff.r + 12);
-  });
-  game.guesses++;
-  if (hit) {
-    game.correct++;
-    game.foundIds.add(hit.id);
-    game.streak++;
-    game.bestStreak = Math.max(game.bestStreak, game.streak);
-    const points = 150 + (game.streak - 1) * 25;
-    game.score += points;
-    game.message = hit.label + '  +' + points;
-    game.messageUntil = performance.now() + 3400;
-    if (game.hintDiff && game.hintDiff.id === hit.id) game.hintDiff = null;
-    burstCrumbs(0, hit.x, hit.y);
-    burstCrumbs(1, hit.x, hit.y);
-    game.floaters.push({ x: panelOrigin(side) + hit.x, y: PANEL_Y + hit.y - hit.r - 8, text: '+' + points, life: 0 });
-    audio.playFound(game.streak);
-    if (remainingCount() === 0) completeRun();
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, Math.ceil(sec));
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+const buttons = [];
+function button(id, x, y, w, h, label, opts) {
+  opts = opts || {};
+  const hover = game.mouse.x >= x && game.mouse.x <= x + w &&
+    game.mouse.y >= y && game.mouse.y <= y + h;
+  buttons.push({ id, x, y, w, h, disabled: !!opts.disabled });
+  const grad = ctx.createLinearGradient(0, y, 0, y + h);
+  if (opts.primary) {
+    grad.addColorStop(0, hover ? '#e8c87a' : '#d9b45e');
+    grad.addColorStop(1, hover ? '#c9a24a' : '#b8923e');
   } else {
-    game.streak = 0;
-    game.score = Math.max(0, game.score - 40);
-    game.wrongMarks.push({ side, x, y, until: performance.now() + 900 });
-    game.shakeUntil = performance.now() + 320;
-    game.message = 'Just crumbs there. Keep looking!';
-    game.messageUntil = performance.now() + 2000;
-    audio.playMiss();
+    grad.addColorStop(0, hover ? '#3d4f4c' : '#2c3a38');
+    grad.addColorStop(1, hover ? '#2c3a38' : '#1f2b29');
   }
-}
-
-function completeRun() {
-  game.mode = 'complete';
-  game.completedAt = performance.now();
-  game.elapsedBeforePause = elapsedSeconds(performance.now());
-  const acc = accuracyPercent();
-  const secs = game.elapsedBeforePause;
-  game.stars = acc >= 90 && secs < 180 ? 3 : acc >= 70 ? 2 : 1;
-  game.score += Math.max(0, 600 - Math.floor(secs) * 2);
-  audio.playComplete();
-  const key = currentScene().id + '-' + difficulty().name;
-  const prev = progress[key] || {};
-  progress[key] = {
-    bestSeconds: prev.bestSeconds === undefined ? Math.floor(secs) : Math.min(prev.bestSeconds, Math.floor(secs)),
-    bestScore: Math.max(prev.bestScore || 0, game.score),
-    stars: Math.max(prev.stars || 0, game.stars),
-    clears: (prev.clears || 0) + 1,
-  };
-  saveProgress(progress);
-  for (let i = 0; i < 5; i++) burstCrumbs(i % 2, 90 + i * 100, 120 + (i % 3) * 90);
-}
-
-function askMiso() {
-  if (game.mode !== 'play' || shotMode) return;
-  if (game.hintsLeft <= 0) {
-    game.message = 'Miso is out of hints. Trust your eyes!';
-    game.messageUntil = performance.now() + 2400;
-    audio.playMiss();
-    return;
-  }
-  const remaining = game.dealt.filter((d) => !game.foundIds.has(d.id));
-  if (remaining.length === 0) return;
-  game.hintDiff = remaining[Math.floor(Math.random() * remaining.length)];
-  game.hintUntil = performance.now() + 3600;
-  game.hintsLeft--;
-  game.score = Math.max(0, game.score - 75);
-  game.message = 'Miso purrs toward something... (-75)';
-  game.messageUntil = performance.now() + 2800;
-  audio.playHint();
-}
-
-function togglePause() {
-  if (game.mode === 'play') {
-    game.elapsedBeforePause = elapsedSeconds(performance.now());
-    game.mode = 'pause';
-  } else if (game.mode === 'pause') {
-    game.startedAt = performance.now();
-    game.mode = 'play';
-  }
-}
-
-// ------------------------------------------------------------------ drawing
-
-function paintPanel(target, after) {
-  const pctx = target.getContext('2d');
-  const active = new Set(game.dealt.map((d) => d.id));
-  pctx.clearRect(0, 0, PANEL_W, PANEL_H);
-  currentScene().paint(pctx, (id) => after && active.has(id));
-}
-
-function drawBackdrop(now) {
-  verticalGradient(ctx, 0, 0, VIEW_W, VIEW_H, [[0, '#241612'], [0.55, '#332016'], [1, '#1c100c']]);
-  for (let i = 0; i < 46; i++) {
-    const sx = (i * 173) % VIEW_W;
-    const sy = (i * 97) % VIEW_H;
-    const tw = 0.35 + 0.3 * Math.sin(now / 700 + i * 1.7);
-    circle(ctx, sx, sy, 1.4, 'rgba(255,225,170,' + Math.max(0.08, tw).toFixed(3) + ')');
-  }
-  glowDot(ctx, 180, 60, 260, 'rgba(255,180,90,0.13)');
-  glowDot(ctx, 1120, 660, 280, 'rgba(255,150,90,0.10)');
-}
-
-function drawHeader(now) {
-  label(ctx, 'THE MIDNIGHT BAKERY', 36, 30, 27, '#ffe9b8', SERIF, 'left');
-  label(ctx, 'Spot the Crumbs', 38, 58, 16, '#e8a8b8', HAND, 'left', 'normal');
-  const scene = currentScene();
-  label(ctx, (game.sceneIndex + 1) + ' / ' + SCENES.length + '  ·  ' + scene.name, 36, 88, 17, '#f2d8b8', SERIF, 'left');
-
-  // the big remaining counter, centre stage
-  const remain = remainingCount();
-  fillRound(ctx, 520, 12, 240, 66, 14, 'rgba(20,10,6,0.72)');
-  ctx.strokeStyle = '#e8b64c';
-  ctx.lineWidth = 2.4;
-  roundedRect(ctx, 520, 12, 240, 66, 14);
+  ctx.fillStyle = grad;
+  roundRect(x, y, w, h, 9);
+  ctx.fill();
+  ctx.strokeStyle = opts.primary ? '#8a6a2a' : rgba('#d8b26a', hover ? 0.85 : 0.45);
+  ctx.lineWidth = 1.4;
   ctx.stroke();
-  label(ctx, String(remain), 576, 46, 44, '#ffd98a', SERIF);
-  label(ctx, remain === 1 ? 'difference' : 'differences', 668, 34, 17, '#ffe9b8', SERIF, 'left');
-  label(ctx, 'remain', 668, 56, 17, '#ffe9b8', SERIF, 'left');
-
-  // progress pips
-  const total = game.dealt.length;
-  const pipW = Math.min(26, 240 / Math.max(1, total));
-  for (let i = 0; i < total; i++) {
-    const px = 640 - (total * pipW) / 2 + i * pipW + pipW / 2;
-    if (i < game.foundIds.size) {
-      circle(ctx, px, 94, 7, '#e8b64c');
-      label(ctx, '✓', px, 94, 10, '#4a2c10', SANS);
-    } else {
-      ctx.strokeStyle = 'rgba(255,233,184,0.55)';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(px, 94, 7, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+  text(label, x + w / 2, y + h / 2 + 1,
+    (opts.fontSize || 16) + 'px ' + SERIF,
+    opts.disabled ? '#7d8a86' : opts.primary ? '#3a2a10' : '#f0e3c2', 'center');
+  if (opts.sub) {
+    text(opts.sub, x + w / 2, y + h - 11, '11px ' + SANS,
+      opts.primary ? '#6b521e' : '#a8b8ae', 'center');
   }
-
-  const statsX = 806;
-  const stats = [
-    ['TIME', formatTime(elapsedSeconds(now))],
-    ['SCORE', String(game.score)],
-    ['STREAK', game.streak > 1 ? 'x' + game.streak : '—'],
-    ['ACCURACY', accuracyPercent() + '%'],
-  ];
-  stats.forEach(([name, value], i) => {
-    const x = statsX + i * 116;
-    fillRound(ctx, x, 14, 106, 56, 10, 'rgba(20,10,6,0.6)');
-    label(ctx, name, x + 53, 30, 11, 'rgba(255,233,184,0.75)', SANS);
-    label(ctx, value, x + 53, 54, 23, '#fff3d0', SERIF);
-  });
-  label(ctx, difficulty().name + ' · ' + difficulty().count + ' to find', 1244, 88, 13.5, 'rgba(242,216,184,0.8)', SANS, 'right', 'normal');
 }
 
-function drawPanels(now) {
-  paintPanel(leftCanvas, false);
-  paintPanel(rightCanvas, true);
-  const shaking = now < game.shakeUntil && !shotMode;
-  const shakeX = shaking ? Math.sin(now / 18) * 5 : 0;
-  const origins = [LEFT_X + shakeX, RIGHT_X + shakeX];
-  const captions = ['BEFORE MIDNIGHT', 'AFTER MIDNIGHT'];
-  for (let side = 0; side < 2; side++) {
-    const ox = origins[side];
-    fillRound(ctx, ox - 7, PANEL_Y - 7, PANEL_W + 14, PANEL_H + 14, 14, '#4a2c18');
-    ctx.strokeStyle = '#c8a24a';
-    ctx.lineWidth = 2.4;
-    roundedRect(ctx, ox - 7, PANEL_Y - 7, PANEL_W + 14, PANEL_H + 14, 14);
-    ctx.stroke();
-    ctx.save();
-    roundedRect(ctx, ox, PANEL_Y, PANEL_W, PANEL_H, 9);
-    ctx.clip();
-    ctx.drawImage(side === 0 ? leftCanvas : rightCanvas, ox, PANEL_Y);
-    ctx.restore();
-    fillRound(ctx, ox + PANEL_W / 2 - 104, PANEL_Y - 2, 208, 27, 8, side === 0 ? '#33523e' : '#6e2a3e');
-    label(ctx, captions[side], ox + PANEL_W / 2, PANEL_Y + 12, 14.5, '#ffe9b8', SERIF);
+function starPath(cx, cy, r, filled) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const x = cx + Math.cos(a) * rad;
+    const y = cy + Math.sin(a) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
   }
-  drawMarkers(now, origins);
+  ctx.closePath();
+  if (filled) {
+    ctx.fillStyle = '#e8c87a';
+    ctx.fill();
+    ctx.strokeStyle = '#a87f2e';
+  } else {
+    ctx.fillStyle = rgba('#e8c87a', 0.14);
+    ctx.fill();
+    ctx.strokeStyle = rgba('#e8c87a', 0.5);
+  }
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
 }
 
-function drawMarkers(now, origins) {
-  for (const diff of game.dealt) {
-    if (!game.foundIds.has(diff.id)) continue;
-    for (let side = 0; side < 2; side++) {
-      const cx = origins[side] + diff.x;
-      const cy = PANEL_Y + diff.y;
-      glowDot(ctx, cx, cy, diff.r + 16, 'rgba(255,205,90,0.30)');
-      ctx.strokeStyle = '#ffd23e';
-      ctx.lineWidth = 4;
-      ctx.beginPath();
-      ctx.arc(cx, cy, diff.r, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(cx, cy, diff.r - 4.5, 0, Math.PI * 2);
-      ctx.stroke();
-      circle(ctx, cx + diff.r * 0.72, cy - diff.r * 0.72, 12, '#3f9a4a');
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.6;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cx + diff.r * 0.72 - 5.5, cy - diff.r * 0.72);
-      ctx.lineTo(cx + diff.r * 0.72 - 1.5, cy - diff.r * 0.72 + 4.5);
-      ctx.lineTo(cx + diff.r * 0.72 + 6, cy - diff.r * 0.72 - 4.5);
-      ctx.stroke();
-    }
-  }
-  if (game.hintDiff && now < game.hintUntil) {
-    const pulse = shotMode ? 0.6 : 0.5 + 0.5 * Math.sin(now / 190);
-    for (let side = 0; side < 2; side++) {
-      const cx = origins[side] + game.hintDiff.x;
-      const cy = PANEL_Y + game.hintDiff.y;
-      const r = game.hintDiff.r + 13 + pulse * 10;
-      ctx.strokeStyle = 'rgba(120,220,255,' + (0.95 - pulse * 0.4).toFixed(3) + ')';
-      ctx.lineWidth = 4.5;
-      ctx.setLineDash([12, 9]);
-      ctx.beginPath();
-      ctx.arc(cx, cy, r, now / 600, now / 600 + Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      label(ctx, 'Miso sniffs here…', cx, Math.max(PANEL_Y + 18, cy - r - 14), 15, '#aee6ff', HAND);
-    }
-  }
-  for (const mark of game.wrongMarks) {
-    if (now > mark.until) continue;
-    const cx = origins[mark.side] + mark.x;
-    const cy = PANEL_Y + mark.y;
-    ctx.strokeStyle = '#ff4a4a';
-    ctx.lineWidth = 5;
-    ctx.lineCap = 'round';
-    strokeLine(ctx, cx - 13, cy - 13, cx + 13, cy + 13, '#ff4a4a', 5);
-    strokeLine(ctx, cx + 13, cy - 13, cx - 13, cy + 13, '#ff4a4a', 5);
-  }
-  if (game.crosshair.active && game.mode === 'play') {
-    const cx = origins[game.crosshair.side] + game.crosshair.x;
-    const cy = PANEL_Y + game.crosshair.y;
-    ctx.strokeStyle = '#aee6ff';
-    ctx.lineWidth = 2.6;
+// ------------------------------------------------------------- gallery set
+function drawWall(now, bare) {
+  const wall = ctx.createLinearGradient(0, 0, 0, H);
+  wall.addColorStop(0, '#22322f');
+  wall.addColorStop(0.55, '#182420');
+  wall.addColorStop(1, '#10161a');
+  ctx.fillStyle = wall;
+  ctx.fillRect(0, 0, W, H);
+  // Wainscot line and floor boards.
+  ctx.fillStyle = rgba('#d8b26a', 0.16);
+  ctx.fillRect(0, 612, W, 2);
+  ctx.fillStyle = '#1a130d';
+  ctx.fillRect(0, 614, W, H - 614);
+  ctx.strokeStyle = rgba('#d8b26a', 0.07);
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 9; i++) {
     ctx.beginPath();
-    ctx.arc(cx, cy, 21, 0, Math.PI * 2);
+    ctx.moveTo(0, 626 + i * 12);
+    ctx.lineTo(W, 626 + i * 12);
     ctx.stroke();
-    strokeLine(ctx, cx - 30, cy, cx - 12, cy, '#aee6ff', 2.6);
-    strokeLine(ctx, cx + 12, cy, cx + 30, cy, '#aee6ff', 2.6);
-    strokeLine(ctx, cx, cy - 30, cx, cy - 12, '#aee6ff', 2.6);
-    strokeLine(ctx, cx, cy + 12, cx, cy + 30, '#aee6ff', 2.6);
-    circle(ctx, cx, cy, 3, '#aee6ff');
   }
+  // Picture-light glow above each case (not on the menu wall).
+  for (const px of bare ? [] : PANEL_X) {
+    const g = ctx.createRadialGradient(px + PW / 2, PANEL_Y - 26, 10, px + PW / 2, PANEL_Y + 190, 430);
+    g.addColorStop(0, rgba('#ffe9b8', 0.2));
+    g.addColorStop(1, rgba('#ffe9b8', 0));
+    ctx.fillStyle = g;
+    ctx.fillRect(px - 60, 0, PW + 120, PANEL_Y + PH + 60);
+    // Brass picture light bar.
+    const bar = ctx.createLinearGradient(px + 90, 0, px + PW - 90, 0);
+    bar.addColorStop(0, '#8a6a2a');
+    bar.addColorStop(0.5, '#e8c87a');
+    bar.addColorStop(1, '#8a6a2a');
+    ctx.fillStyle = bar;
+    roundRect(px + 90, PANEL_Y - 24, PW - 180, 9, 4);
+    ctx.fill();
+  }
+  void now;
 }
 
-function drawMagnifier() {
-  if (!(game.magnifier || game.shiftHeld) || game.mode !== 'play') return;
-  const spot = toPanelCoords(game.mouse.x, game.mouse.y);
-  if (!spot) return;
-  const lensR = 92;
-  const zoom = 2.1;
-  const source = spot.side === 0 ? leftCanvas : rightCanvas;
+// One glass case: painting, gilt frame, glass reflections, pedestal, label.
+function drawCase(side, now) {
+  const x = PANEL_X[side];
+  const y = PANEL_Y;
+  const lv = level();
+  // Drop shadow on the wall.
+  ctx.fillStyle = rgba('#000000', 0.45);
+  roundRect(x - 8, y - 6, PW + 16, PH + 16, 10);
+  ctx.fill();
+  // Gilt frame.
+  const frame = ctx.createLinearGradient(x, y, x + PW, y + PH);
+  frame.addColorStop(0, '#a87f2e');
+  frame.addColorStop(0.25, '#e8c87a');
+  frame.addColorStop(0.55, '#8a6a2a');
+  frame.addColorStop(0.8, '#d9b45e');
+  frame.addColorStop(1, '#77591f');
+  ctx.fillStyle = frame;
+  roundRect(x - 7, y - 7, PW + 14, PH + 14, 8);
+  ctx.fill();
+  ctx.fillStyle = '#241a10';
+  ctx.fillRect(x - 2, y - 2, PW + 4, PH + 4);
+  // The painting itself.
+  if (game.panels[side]) ctx.drawImage(game.panels[side], x, y, PW, PH);
+  // Glass: two diagonal reflections and a top sheen.
   ctx.save();
   ctx.beginPath();
-  ctx.arc(game.mouse.x, game.mouse.y, lensR, 0, Math.PI * 2);
+  ctx.rect(x, y, PW, PH);
   ctx.clip();
-  ctx.drawImage(
-    source,
-    spot.x - lensR / zoom, spot.y - lensR / zoom, (lensR * 2) / zoom, (lensR * 2) / zoom,
-    game.mouse.x - lensR, game.mouse.y - lensR, lensR * 2, lensR * 2,
-  );
-  ctx.restore();
-  ctx.strokeStyle = '#c8a24a';
-  ctx.lineWidth = 6;
+  const sheen = ctx.createLinearGradient(x, y, x + PW * 0.7, y + PH);
+  sheen.addColorStop(0, rgba('#ffffff', 0.13));
+  sheen.addColorStop(0.28, rgba('#ffffff', 0.02));
+  sheen.addColorStop(0.5, rgba('#ffffff', 0.09));
+  sheen.addColorStop(0.72, rgba('#ffffff', 0));
+  ctx.fillStyle = sheen;
+  ctx.fillRect(x, y, PW, PH);
+  ctx.fillStyle = rgba('#ffffff', 0.05);
   ctx.beginPath();
-  ctx.arc(game.mouse.x, game.mouse.y, lensR, 0, Math.PI * 2);
-  ctx.stroke();
-  strokeLine(ctx, game.mouse.x + lensR * 0.72, game.mouse.y + lensR * 0.72, game.mouse.x + lensR * 1.25, game.mouse.y + lensR * 1.25, '#6e4525', 13);
-  circle(ctx, game.mouse.x, game.mouse.y, 3, 'rgba(200,60,60,0.9)');
-}
-
-function drawParticles(dt) {
-  game.particles = game.particles.filter((p) => p.life < p.maxLife);
-  for (const p of game.particles) {
-    p.life += dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.vy += 260 * dt;
-    const fade = 1 - p.life / p.maxLife;
-    ctx.globalAlpha = Math.max(0, fade);
-    circle(ctx, p.x, p.y, p.size, p.color);
-  }
-  ctx.globalAlpha = 1;
-  game.floaters = game.floaters.filter((f) => f.life < 1.15);
-  for (const f of game.floaters) {
-    f.life += dt;
-    ctx.globalAlpha = Math.max(0, 1 - f.life / 1.15);
-    label(ctx, f.text, f.x, f.y - f.life * 46, 21, '#ffd98a', SERIF);
-  }
-  ctx.globalAlpha = 1;
-}
-
-function addButton(x, y, w, h, text, action, accent) {
-  const hover = game.mouse.x >= x && game.mouse.x <= x + w && game.mouse.y >= y && game.mouse.y <= y + h;
-  fillRound(ctx, x, y, w, h, 10, accent ? (hover ? '#c8842a' : '#a5662f') : hover ? 'rgba(255,233,184,0.28)' : 'rgba(20,10,6,0.65)');
-  ctx.strokeStyle = accent ? '#ffd98a' : 'rgba(232,185,100,0.7)';
-  ctx.lineWidth = 1.8;
-  roundedRect(ctx, x, y, w, h, 10);
-  ctx.stroke();
-  label(ctx, text, x + w / 2, y + h / 2 + 1, 15.5, accent ? '#fff6dd' : '#ffe9b8', SANS);
-  game.buttons.push({ x, y, w, h, action });
-}
-
-function drawFooter(now) {
-  if (now < game.messageUntil && game.message) {
-    fillRound(ctx, 436, 630, 408, 40, 12, 'rgba(20,10,6,0.82)');
-    ctx.strokeStyle = 'rgba(232,185,100,0.75)';
-    ctx.lineWidth = 1.8;
-    roundedRect(ctx, 436, 630, 408, 40, 12);
+  ctx.moveTo(x + PW * 0.62, y);
+  ctx.lineTo(x + PW * 0.86, y);
+  ctx.lineTo(x + PW * 0.4, y + PH);
+  ctx.lineTo(x + PW * 0.2, y + PH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  // Found markers: pulsing gold rings on both cases.
+  for (const d of lv.diffs) {
+    if (!game.found.has(d.id)) continue;
+    const pulse = 1 + Math.sin(now / 320 + d.x) * 0.05;
+    const r = Math.max(24, d.r * 0.82) * pulse;
+    ctx.strokeStyle = rgba('#ffd98a', 0.95);
+    ctx.lineWidth = 3.4;
+    ctx.beginPath();
+    ctx.arc(x + d.x, y + d.y, r, 0, Math.PI * 2);
     ctx.stroke();
-    const msgSize = game.message.length > 42 ? 15 : 17.5;
-    label(ctx, game.message, 640, 651, msgSize, '#fff3d0', HAND, 'center', 'normal');
+    ctx.strokeStyle = rgba('#a87f2e', 0.8);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(x + d.x, y + d.y, r + 4.5, 0, Math.PI * 2);
+    ctx.stroke();
+    // Green check badge at the ring's shoulder.
+    const bx = x + d.x + r * 0.72;
+    const by = y + d.y - r * 0.72;
+    ctx.fillStyle = '#3d8260';
+    ctx.beginPath();
+    ctx.arc(bx, by, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#f0e3c2';
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(bx - 4.4, by + 0.4);
+    ctx.lineTo(bx - 1.2, by + 3.8);
+    ctx.lineTo(bx + 4.8, by - 3.6);
+    ctx.stroke();
   }
-  addButton(36, 630, 160, 40, '🐾 Miso hint (H) · ' + game.hintsLeft, () => askMiso(), false);
-  addButton(204, 630, 112, 40, '↻ Remix (R)', () => remixRun(), false);
-  addButton(324, 630, 104, 40, '☰ Scenes', () => { game.mode = 'menu'; }, false);
-  addButton(852, 630, 120, 40, difficulty().name + ' ▾', () => {
-    game.difficultyIndex = (game.difficultyIndex + 1) % DIFFICULTIES.length;
-    remixRun();
-  }, false);
-  addButton(980, 630, 118, 40, game.mode === 'pause' ? '▶ Resume' : '⏸ Pause (P)', () => togglePause(), false);
-  addButton(1106, 630, 138, 40, audio.muted ? '🔇 Sound off' : '🔊 Sound on', () => audio.toggleMute(), false);
-  label(
-    ctx,
-    'Click either picture · Arrows/WASD + Enter to mark · Hold Shift or M for magnifier · H hint · R remix · 1–6 scenes · P pause',
-    640, 694, 14.5, 'rgba(242,216,184,0.85)', SANS, 'center', 'normal',
-  );
+  // Hint ring: ivory, breathing, on both cases.
+  if (game.hintId && now < game.hintUntil) {
+    const d = lv.diffs.find((it) => it.id === game.hintId);
+    if (d && !game.found.has(d.id)) {
+      const r = Math.max(30, d.r) * (1 + Math.sin(now / 180) * 0.12);
+      ctx.strokeStyle = rgba('#fff6e0', 0.95);
+      ctx.lineWidth = 3;
+      ctx.setLineDash([9, 7]);
+      ctx.beginPath();
+      ctx.arc(x + d.x, y + d.y, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const g = ctx.createRadialGradient(x + d.x, y + d.y, 0, x + d.x, y + d.y, r);
+      g.addColorStop(0, rgba('#fff6e0', 0.22));
+      g.addColorStop(1, rgba('#fff6e0', 0));
+      ctx.fillStyle = g;
+      ctx.fillRect(x + d.x - r, y + d.y - r, r * 2, r * 2);
+    }
+  }
+  // Wrong-guess X marks, fading.
+  for (const mk of game.marks) {
+    if (mk.panel !== side || now > mk.until) continue;
+    const a = clamp((mk.until - now) / 700, 0, 1);
+    ctx.strokeStyle = rgba('#e86a5e', a);
+    ctx.lineWidth = 4.4;
+    ctx.lineCap = 'round';
+    const r = 13;
+    ctx.beginPath();
+    ctx.moveTo(x + mk.x - r, y + mk.y - r);
+    ctx.lineTo(x + mk.x + r, y + mk.y + r);
+    ctx.moveTo(x + mk.x + r, y + mk.y - r);
+    ctx.lineTo(x + mk.x - r, y + mk.y + r);
+    ctx.stroke();
+  }
+  // Gold particle bursts.
+  for (const b of game.bursts) {
+    if (b.panel !== side) continue;
+    const t = (now - b.t0) / 750;
+    if (t < 0 || t > 1) continue;
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2 + b.seed;
+      const dist = 12 + t * 52;
+      const px = x + b.x + Math.cos(ang) * dist;
+      const py = y + b.y + Math.sin(ang) * dist - t * 16;
+      ctx.fillStyle = rgba(i % 3 ? '#ffd98a' : '#fff6e0', (1 - t) * 0.95);
+      ctx.beginPath();
+      ctx.arc(px, py, 3.2 * (1 - t) + 1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Pedestal: dark wood trapezoid with a brass label plate.
+  const py = y + PH + 8;
+  const wood = ctx.createLinearGradient(0, py, 0, py + 40);
+  wood.addColorStop(0, '#4a3421');
+  wood.addColorStop(0.18, '#3a2817');
+  wood.addColorStop(1, '#241708');
+  ctx.fillStyle = wood;
+  ctx.beginPath();
+  ctx.moveTo(x + 26, py);
+  ctx.lineTo(x + PW - 26, py);
+  ctx.lineTo(x + PW - 6, py + 40);
+  ctx.lineTo(x + 6, py + 40);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = rgba('#e8c87a', 0.28);
+  ctx.fillRect(x + 26, py, PW - 52, 2.4);
+  const plate = ctx.createLinearGradient(0, py + 8, 0, py + 34);
+  plate.addColorStop(0, '#d9b45e');
+  plate.addColorStop(0.5, '#b8923e');
+  plate.addColorStop(1, '#8a6a2a');
+  ctx.fillStyle = plate;
+  roundRect(x + PW / 2 - 168, py + 7, 336, 27, 4);
+  ctx.fill();
+  ctx.strokeStyle = '#6b521e';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  const caption = side === 0
+    ? 'No. ' + lv.numeral + ' — AS PAINTED'
+    : 'No. ' + lv.numeral + ' — THE TWIN';
+  text(caption, x + PW / 2, py + 21, '600 14px ' + SERIF, '#3a2a10', 'center');
+}
+
+// ------------------------------------------------------------------- HUD
+function drawHud(now) {
+  const lv = level();
+  const foundN = game.found.size;
+  const total = lv.diffs.length;
+  const remain = total - foundN;
+  // Title block, left.
+  text('THE PORCELAIN MENAGERIE', 34, 26, '600 19px ' + SERIF, '#e8c87a');
+  text(lv.numeral + '. ' + lv.name + ' — ' + lv.place, 34, 52, 'italic 16px ' + SERIF, '#c9d4c8');
+  // Remaining pill, centre — always visible.
+  const pillW = 372;
+  const pillX = W / 2 - pillW / 2;
+  ctx.fillStyle = rgba('#0f1a17', 0.78);
+  roundRect(pillX, 12, pillW, 52, 26);
+  ctx.fill();
+  ctx.strokeStyle = rgba('#d8b26a', 0.65);
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  text(foundN + ' of ' + total + ' found · ' + remain + ' remain',
+    W / 2, 30, '600 19px ' + SERIF, '#fff6e0', 'center');
+  for (let i = 0; i < total; i++) {
+    const px = W / 2 - (total - 1) * 11 + i * 22;
+    ctx.fillStyle = i < foundN ? '#e8c87a' : rgba('#e8c87a', 0.22);
+    ctx.beginPath();
+    ctx.arc(px, 52, 4.6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Score, combo and timer, right.
+  const urgent = game.timeLeft <= 30 && game.screen === 'playing';
+  const blink = urgent && Math.floor(now / 420) % 2 === 0;
+  text('SCORE ' + game.score, W - 34, 26, '600 19px ' + SERIF, '#fff6e0', 'right');
+  const timerColor = blink ? '#e86a5e' : '#c9d4c8';
+  text('⏱ ' + fmtTime(game.timeLeft), W - 190, 52, '600 18px ' + SERIF, timerColor, 'right');
+  if (game.combo >= 2) {
+    const scale = 1 + clamp(0.25 - (now - game.lastLabelAt) / 900, 0, 0.25);
+    ctx.save();
+    ctx.translate(W - 34, 52);
+    ctx.scale(scale, scale);
+    text('COMBO ×' + game.combo, 0, 0, '700 18px ' + SERIF, '#ffd98a', 'right');
+    ctx.restore();
+  } else {
+    text('best streak ×' + Math.max(game.bestCombo, game.combo), W - 34, 52,
+      '14px ' + SANS, '#8fa398', 'right');
+  }
+}
+
+function drawControls(now) {
+  const y = 626;
+  button('hint', 34, y, 168, 52, 'Ivory Hint', {
+    sub: game.hintsLeft + ' left · H', disabled: game.hintsLeft <= 0,
+  });
+  button('lens', 214, y, 150, 52, game.lens ? 'Lens On' : 'Ivory Lens', { sub: 'hold L / right-click' });
+  button('pause', 376, y, 118, 52, 'Pause', { sub: 'P' });
+  button('restart', 506, y, 128, 52, 'Restart', { sub: 'R' });
+  button('menu', 646, y, 128, 52, 'Gallery', { sub: 'Esc' });
+  button('mute', 786, y, 104, 52, game.muted ? 'Unmute' : 'Mute', { sub: 'M' });
+  // Curator's note: the last lie found, or the standing instruction.
+  const fresh = now - game.lastLabelAt < 5200 && game.lastLabel;
+  const note = fresh ? '“' + game.lastLabel + '.”' : game.message;
+  text(note, 916, y + 16, 'italic 16px ' + SERIF, fresh ? '#ffd98a' : '#a8b8ae');
+  const lv = level();
+  const remain = lv.diffs.length - game.found.size;
+  text(remain === 0 ? 'Every lie confessed.' :
+    'Diorama ' + (game.levelIndex + 1) + ' of ' + LEVELS.length +
+    ' · ' + TOTAL_DIFFS + ' lies in the gallery · ' + game.hintsUsed + ' hints used',
+    916, y + 42, '13px ' + SANS, '#7d8a86');
+}
+
+// Magnifying ivory lens following the cursor over either case.
+function drawLens() {
+  if (!(game.lens || game.lensHeld) || game.screen !== 'playing') return;
+  const mx = game.mouse.x;
+  const my = game.mouse.y;
+  const side = mx >= PANEL_X[1] ? 1 : 0;
+  const lx = mx - PANEL_X[side];
+  const ly = my - PANEL_Y;
+  if (lx < 0 || lx > PW || ly < 0 || ly > PH) return;
+  const R = 96;
+  const zoom = 2.1;
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(mx, my, R, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = '#10161a';
+  ctx.fillRect(mx - R, my - R, R * 2, R * 2);
+  if (game.panels[side]) {
+    const srcR = R / zoom;
+    ctx.drawImage(game.panels[side],
+      (lx - srcR) * 2, (ly - srcR) * 2, srcR * 4, srcR * 4,
+      mx - R, my - R, R * 2, R * 2);
+  }
+  const sheen = ctx.createLinearGradient(mx - R, my - R, mx + R, my + R);
+  sheen.addColorStop(0, rgba('#ffffff', 0.16));
+  sheen.addColorStop(0.4, rgba('#ffffff', 0));
+  ctx.fillStyle = sheen;
+  ctx.fillRect(mx - R, my - R, R * 2, R * 2);
+  ctx.restore();
+  // Ivory rim and handle.
+  ctx.strokeStyle = '#f2e8d2';
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.arc(mx, my, R + 4, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#b8a888';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.arc(mx, my, R + 9, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.strokeStyle = '#e8dcc0';
+  ctx.lineWidth = 13;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(mx + R * 0.72, my + R * 0.72);
+  ctx.lineTo(mx + R * 0.72 + 52, my + R * 0.72 + 52);
+  ctx.stroke();
+  ctx.strokeStyle = '#a87f2e';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(mx + R * 0.72, my + R * 0.72);
+  ctx.lineTo(mx + R * 0.72 + 52, my + R * 0.72 + 52);
+  ctx.stroke();
+  disc2(mx, my, 3, rgba('#a63d50', 0.9));
+}
+
+function disc2(x, y, r, color) {
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---------------------------------------------------------------- screens
+function drawMenu(now) {
+  drawWall(now, true);
+  text('THE PORCELAIN MENAGERIE', W / 2, 84, '600 54px ' + SERIF, '#f0e3c2', 'center');
+  text('seven glass dioramas · ninety-one quiet lies · one ivory lens',
+    W / 2, 126, 'italic 21px ' + SERIF, '#c9a86a', 'center');
+  ctx.fillStyle = rgba('#d8b26a', 0.7);
+  ctx.fillRect(W / 2 - 210, 148, 420, 1.6);
+  text('Each diorama was painted twice. The twin lies thirteen quiet ways — a beak band,',
+    W / 2, 178, '17px ' + SERIF, '#c9d4c8', 'center');
+  text('a scarf, a star gone out. Click a lie in either case to ring it in gold.',
+    W / 2, 202, '17px ' + SERIF, '#c9d4c8', 'center');
+  // Diorama cards.
+  const cardW = 158;
+  const gap = 14;
+  const totalW = LEVELS.length * cardW + (LEVELS.length - 1) * gap;
+  const startX = (W - totalW) / 2;
+  LEVELS.forEach((lv, i) => {
+    const x = startX + i * (cardW + gap);
+    const y = 238;
+    const locked = i >= game.unlocked;
+    const hover = game.mouse.x >= x && game.mouse.x <= x + cardW &&
+      game.mouse.y >= y && game.mouse.y <= y + 216;
+    buttons.push({ id: 'level:' + i, x, y, w: cardW, h: 216, disabled: locked });
+    ctx.fillStyle = rgba('#000000', 0.4);
+    roundRect(x - 3, y + 4, cardW + 6, 216, 9);
+    ctx.fill();
+    ctx.fillStyle = hover && !locked ? '#2c3a38' : '#1f2b29';
+    roundRect(x, y, cardW, 216, 9);
+    ctx.fill();
+    ctx.strokeStyle = rgba('#d8b26a', hover && !locked ? 0.95 : 0.45);
+    ctx.lineWidth = hover && !locked ? 2.2 : 1.3;
+    ctx.stroke();
+    if (!game.thumbs[i]) game.thumbs[i] = renderPanel(lv, false);
+    ctx.save();
+    roundRect(x + 8, y + 8, cardW - 16, 118, 5);
+    ctx.clip();
+    ctx.drawImage(game.thumbs[i], x + 8, y + 8, cardW - 16, 118);
+    if (locked) {
+      ctx.fillStyle = rgba('#10161a', 0.72);
+      ctx.fillRect(x + 8, y + 8, cardW - 16, 118);
+    }
+    ctx.restore();
+    if (locked) text('🔒', x + cardW / 2, y + 68, '30px ' + SANS, '#e8c87a', 'center');
+    const shortNames = ['Toucan Conservatory', 'Camel at the Well', 'Fox & the Aurora',
+      'Giraffe at Dusk', 'The Owl’s Court', 'Puffins of Gull Rock', 'Goats of High Pine'];
+    text(lv.numeral + '. ' + shortNames[i], x + cardW / 2, y + 146,
+      '600 12.5px ' + SERIF, locked ? '#7d8a86' : '#f0e3c2', 'center');
+    text(lv.place, x + cardW / 2, y + 166, 'italic 11.5px ' + SERIF, '#8fa398', 'center');
+    const earned = game.stars[lv.id] || 0;
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      starPath(x + cardW / 2 - 26 + sIdx * 26, y + 192, 10, sIdx < earned);
+    }
+  });
+  const nextIndex = Math.min(game.unlocked - 1, LEVELS.length - 1);
+  button('play', W / 2 - 150, 492, 300, 58,
+    game.unlocked > 1 ? 'Continue — Diorama ' + LEVELS[nextIndex].numeral : 'Enter the Gallery',
+    { primary: true, fontSize: 20 });
+  const starTotal = LEVELS.reduce((sum, lv) => sum + (game.stars[lv.id] || 0), 0);
+  text('Gallery progress: ' + starTotal + ' of ' + LEVELS.length * 3 + ' stars · ' +
+    game.unlocked + ' of ' + LEVELS.length + ' dioramas open' +
+    (game.totalScore ? ' · lifetime score ' + game.totalScore : ''),
+    W / 2, 584, '15px ' + SANS, '#a8b8ae', 'center');
+  text('Click either case · H hint · hold L for the ivory lens · P pause · R restart · 1–7 visit a diorama · M mute',
+    W / 2, 616, '14px ' + SANS, '#7d8a86', 'center');
+  text('Wrong guesses cost 5 seconds and break your combo. Three hints per diorama. Finish one to unlock the next.',
+    W / 2, 642, '14px ' + SANS, '#7d8a86', 'center');
 }
 
 function drawOverlayPanel(w, h) {
-  ctx.fillStyle = 'rgba(16,8,5,0.62)';
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  const x = (VIEW_W - w) / 2;
-  const y = (VIEW_H - h) / 2;
-  fillRound(ctx, x, y, w, h, 20, '#3a2416');
-  ctx.strokeStyle = '#e8b64c';
-  ctx.lineWidth = 3;
-  roundedRect(ctx, x, y, w, h, 20);
+  ctx.fillStyle = rgba('#0a100e', 0.62);
+  ctx.fillRect(0, 0, W, H);
+  const x = W / 2 - w / 2;
+  const y = H / 2 - h / 2;
+  ctx.fillStyle = '#1f2b29';
+  roundRect(x, y, w, h, 16);
+  ctx.fill();
+  ctx.strokeStyle = rgba('#d8b26a', 0.8);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.strokeStyle = rgba('#d8b26a', 0.3);
+  roundRect(x + 8, y + 8, w - 16, h - 16, 12);
   ctx.stroke();
   return { x, y };
 }
 
-function drawTitleOverlay() {
-  const { x, y } = drawOverlayPanel(760, 500);
-  label(ctx, 'THE MIDNIGHT BAKERY', 640, y + 62, 42, '#ffe9b8', SERIF);
-  label(ctx, '— Spot the Crumbs —', 640, y + 104, 24, '#e8a8b8', HAND, 'center', 'normal');
-  drawCat(ctx, 640, y + 196, 52, '#e0a05c', '#3f7a4a', true);
-  label(ctx, 'Something changed after midnight in six cosy rooms.', 640, y + 292, 18, '#f2d8b8', SANS, 'center', 'normal');
-  label(ctx, 'Compare the two pictures and click every difference you find.', 640, y + 320, 18, '#f2d8b8', SANS, 'center', 'normal');
-  label(ctx, 'Miso the cat will sniff out a hint when you are stuck.', 640, y + 348, 18, '#f2d8b8', SANS, 'center', 'normal');
-  addButton(490, y + 384, 300, 54, '▶  Start finding', () => startPlay(game.sceneIndex), true);
-  label(ctx, 'Keyboard: arrows + Enter · Shift magnifier · H hint · R remix', 640, y + 466, 14, 'rgba(242,216,184,0.75)', SANS, 'center', 'normal');
+function drawPaused() {
+  const { y } = drawOverlayPanel(460, 330);
+  text('Paused', W / 2, y + 62, '600 40px ' + SERIF, '#f0e3c2', 'center');
+  text('The porcelain holds its breath.', W / 2, y + 104,
+    'italic 17px ' + SERIF, '#a8b8ae', 'center');
+  button('resume', W / 2 - 130, y + 136, 260, 52, 'Resume', { primary: true, fontSize: 19 });
+  button('restart', W / 2 - 130, y + 200, 124, 48, 'Restart');
+  button('menu', W / 2 + 6, y + 200, 124, 48, 'Gallery');
+  text('P or Esc to resume', W / 2, y + 286, '13px ' + SANS, '#7d8a86', 'center');
 }
 
-function drawMenuOverlay() {
-  const { x, y } = drawOverlayPanel(880, 560);
-  label(ctx, 'TONIGHT’S MENU', 640, y + 48, 34, '#ffe9b8', SERIF);
-  label(ctx, 'Choose a room — each run deals a fresh set of changes', 640, y + 82, 16, 'rgba(242,216,184,0.85)', SANS, 'center', 'normal');
-  SCENES.forEach((scene, i) => {
-    const bx = x + 48 + (i % 2) * 404;
-    const by = y + 112 + Math.floor(i / 2) * 104;
-    const key = scene.id + '-' + difficulty().name;
-    const best = progress[key];
-    const hover = game.mouse.x >= bx && game.mouse.x <= bx + 380 && game.mouse.y >= by && game.mouse.y <= by + 90;
-    fillRound(ctx, bx, by, 380, 90, 14, hover ? 'rgba(255,233,184,0.2)' : 'rgba(20,10,6,0.55)');
-    ctx.strokeStyle = i === game.sceneIndex ? '#ffd23e' : 'rgba(232,185,100,0.6)';
-    ctx.lineWidth = i === game.sceneIndex ? 3 : 1.8;
-    roundedRect(ctx, bx, by, 380, 90, 14);
-    ctx.stroke();
-    label(ctx, (i + 1) + '. ' + scene.name, bx + 20, by + 28, 19, '#fff3d0', SERIF, 'left');
-    label(ctx, scene.sub, bx + 20, by + 54, 13.5, 'rgba(242,216,184,0.8)', SANS, 'left', 'normal');
-    label(ctx, best ? '★'.repeat(best.stars) + '  best ' + formatTime(best.bestSeconds) + ' · ' + best.bestScore : 'not cleared yet', bx + 20, by + 76, 13, '#ffd98a', SANS, 'left', 'normal');
-    game.buttons.push({ x: bx, y: by, w: 380, h: 90, action: () => startPlay(i) });
-  });
-  DIFFICULTIES.forEach((diff, i) => {
-    const bx = 640 - 330 + i * 226;
-    addButton(bx, y + 440, 210, 46, diff.name + ' · ' + diff.count + ' differences', () => {
-      game.difficultyIndex = i;
-      audio.playClick();
-    }, i === game.difficultyIndex);
-  });
-  addButton(520, y + 500, 240, 42, '← Back to the counter', () => {
-    if (game.dealt.length === 0) startPlay(game.sceneIndex);
-    else game.mode = 'play';
-    game.startedAt = performance.now();
-  }, false);
-}
-
-function drawPauseOverlay() {
-  const { y } = drawOverlayPanel(520, 330);
-  label(ctx, 'PAUSED', 640, y + 70, 40, '#ffe9b8', SERIF);
-  label(ctx, 'The ovens wait. Miso naps.', 640, y + 112, 17, '#f2d8b8', HAND, 'center', 'normal');
-  drawCat(ctx, 640, y + 190, 42, '#e0a05c', '#3f7a4a', false);
-  addButton(490, y + 248, 300, 50, '▶  Keep looking', () => togglePause(), true);
-}
-
-function drawCompleteOverlay(now) {
-  const { y } = drawOverlayPanel(680, 470);
-  label(ctx, 'TRAY CLEARED!', 640, y + 58, 40, '#ffe9b8', SERIF);
-  label(ctx, 'Every crumb accounted for in ' + currentScene().name, 640, y + 96, 16.5, '#f2d8b8', SANS, 'center', 'normal');
+function drawWon(now) {
+  const stats = game.winStats || { stars: 1, bonus: 0 };
+  const { y } = drawOverlayPanel(560, 420);
+  text('Diorama Complete', W / 2, y + 56, '600 38px ' + SERIF, '#f0e3c2', 'center');
+  text(level().numeral + '. ' + level().name + ' — every lie confessed',
+    W / 2, y + 94, 'italic 17px ' + SERIF, '#c9a86a', 'center');
   for (let i = 0; i < 3; i++) {
-    const sx = 640 + (i - 1) * 86;
-    const earned = i < game.stars;
-    const pop = Math.min(1, Math.max(0, (now - game.completedAt - i * 220) / 300));
-    label(ctx, '★', sx, y + 160, 30 + 38 * pop, earned ? '#ffd23e' : 'rgba(255,233,184,0.28)', SERIF);
+    const appear = clamp((now - stats.at - i * 260) / 300, 0, 1);
+    const r = 30 * (0.4 + 0.6 * appear);
+    starPath(W / 2 - 84 + i * 84, y + 152, r, i < stats.stars);
   }
   const rows = [
-    ['Time', formatTime(game.elapsedBeforePause)],
+    ['Lies found', level().diffs.length + ' of ' + level().diffs.length],
+    ['Time', fmtTime(game.elapsed) + '  (' + fmtTime(game.timeLeft) + ' to spare)'],
+    ['Best combo', '×' + game.bestCombo],
+    ['Wrong guesses', String(game.wrong)],
+    ['Time & hint bonus', '+' + stats.bonus],
     ['Score', String(game.score)],
-    ['Accuracy', accuracyPercent() + '%  (' + game.correct + '/' + game.guesses + ')'],
-    ['Best streak', 'x' + game.bestStreak],
   ];
-  rows.forEach(([name, value], i) => {
-    const ry = y + 216 + i * 34;
-    label(ctx, name, 500, ry, 17, 'rgba(242,216,184,0.85)', SANS, 'left', 'normal');
-    label(ctx, value, 780, ry, 19, '#fff3d0', SERIF, 'right');
+  rows.forEach((row, i) => {
+    const ry = y + 204 + i * 27;
+    text(row[0], W / 2 - 190, ry, '16px ' + SERIF, '#a8b8ae');
+    text(row[1], W / 2 + 190, ry, '600 16px ' + SERIF, '#fff6e0', 'right');
   });
-  addButton(408, y + 362, 210, 52, '↻ Play again', () => remixRun(), false);
-  addButton(640, y + 362, 232, 52, 'Next room ▶', () => startPlay((game.sceneIndex + 1) % SCENES.length), true);
-  label(ctx, 'or press 1–6 for a room, R to remix this one', 640, y + 442, 13.5, 'rgba(242,216,184,0.7)', SANS, 'center', 'normal');
+  const hasNext = game.levelIndex < LEVELS.length - 1;
+  if (hasNext) {
+    button('next', W / 2 - 268, y + 382 - 34, 252, 52,
+      'Next — ' + LEVELS[game.levelIndex + 1].numeral + '. ' +
+      LEVELS[game.levelIndex + 1].name.replace(/^The /, ''),
+      { primary: true, fontSize: 16 });
+  } else {
+    button('menu', W / 2 - 268, y + 348, 252, 52, 'The Whole Gallery', { primary: true });
+  }
+  button('restart', W / 2 + 16, y + 348, 118, 52, 'Replay');
+  button('menu2', W / 2 + 146, y + 348, 122, 52, 'Gallery');
 }
 
-// -------------------------------------------------------------------- input
+function drawLost() {
+  const { y } = drawOverlayPanel(520, 360);
+  const remain = level().diffs.length - game.found.size;
+  text('The Gallery Lights Dim', W / 2, y + 60, '600 36px ' + SERIF, '#f0e3c2', 'center');
+  text('Time ran out with ' + remain + (remain === 1 ? ' lie' : ' lies') +
+    ' still hiding in ' + level().name + '.',
+    W / 2, y + 104, 'italic 17px ' + SERIF, '#a8b8ae', 'center');
+  text('Found ' + game.found.size + ' of ' + level().diffs.length +
+    ' · score ' + game.score + ' · best combo ×' + game.bestCombo,
+    W / 2, y + 142, '16px ' + SERIF, '#c9d4c8', 'center');
+  // Reveal the missed lies as a curator's list.
+  const missed = level().diffs.filter((d) => !game.found.has(d.id));
+  missed.slice(0, 4).forEach((d, i) => {
+    text('· ' + d.label, W / 2, y + 178 + i * 24, 'italic 14.5px ' + SERIF, '#8fa398', 'center');
+  });
+  if (missed.length > 4) {
+    text('· and ' + (missed.length - 4) + ' more…', W / 2, y + 178 + 4 * 24,
+      'italic 14.5px ' + SERIF, '#8fa398', 'center');
+  }
+  button('restart', W / 2 - 244, y + 296, 232, 52, 'Try Again', { primary: true, fontSize: 19 });
+  button('menu', W / 2 + 12, y + 296, 232, 52, 'Gallery');
+}
 
-function canvasPoint(event) {
+// ---------------------------------------------------------------- actions
+function findLie(diff, side, now) {
+  game.found.add(diff.id);
+  game.combo += 1;
+  game.bestCombo = Math.max(game.bestCombo, game.combo);
+  const points = 100 + (game.combo - 1) * 25;
+  game.score += points;
+  game.lastLabel = diff.label;
+  game.lastLabelAt = now;
+  if (game.hintId === diff.id) game.hintId = null;
+  for (const s of [0, 1]) {
+    game.bursts.push({ panel: s, x: diff.x, y: diff.y, t0: now, seed: diff.x * 0.01 });
+  }
+  audio.found(game.combo);
+  if (game.found.size >= level().diffs.length) winLevel(now);
+}
+
+function winLevel(now) {
+  const timeBonus = Math.round(game.timeLeft) * 5;
+  const hintBonus = game.hintsLeft * 100;
+  const bonus = timeBonus + hintBonus;
+  game.score += bonus;
+  let stars = 1;
+  if (game.wrong <= 3 && game.hintsUsed <= 2) stars = 2;
+  if (game.wrong === 0 && game.hintsUsed === 0) stars = 3;
+  else if (game.wrong <= 1 && game.timeLeft > level().time * 0.35) stars = 3;
+  game.winStats = { stars, bonus, at: now };
+  game.screen = 'won';
+  const lv = level();
+  game.stars[lv.id] = Math.max(game.stars[lv.id] || 0, stars);
+  game.best[lv.id] = Math.max(game.best[lv.id] || 0, game.score);
+  game.totalScore += game.score;
+  game.unlocked = Math.max(game.unlocked, Math.min(LEVELS.length, game.levelIndex + 2));
+  saveProgress();
+  audio.fanfare();
+}
+
+function guess(side, lx, ly, now) {
+  const lv = level();
+  let nearest = null;
+  let nearestDist = Infinity;
+  for (const d of lv.diffs) {
+    if (game.found.has(d.id)) continue;
+    const dist = Math.hypot(lx - d.x, ly - d.y);
+    if (dist <= Math.max(d.r, 27) && dist < nearestDist) {
+      nearest = d;
+      nearestDist = dist;
+    }
+  }
+  if (nearest) {
+    findLie(nearest, side, now);
+    return;
+  }
+  // Clicking an already-found lie is free.
+  for (const d of lv.diffs) {
+    if (game.found.has(d.id) && Math.hypot(lx - d.x, ly - d.y) <= Math.max(d.r, 27)) return;
+  }
+  game.wrong += 1;
+  game.combo = 0;
+  game.score = Math.max(0, game.score - 25);
+  game.timeLeft = Math.max(0, game.timeLeft - 5);
+  game.shakeUntil = now + 320;
+  game.marks.push({ panel: side, x: lx, y: ly, until: now + 900 });
+  game.message = 'No lie there — the porcelain is innocent. (−5s)';
+  game.lastLabel = '';
+  audio.miss();
+  if (game.timeLeft <= 0) loseLevel();
+}
+
+function loseLevel() {
+  game.screen = 'lost';
+  audio.lose();
+}
+
+function useHint(now) {
+  if (game.screen !== 'playing' || game.hintsLeft <= 0) return;
+  const remaining = level().diffs.filter((d) => !game.found.has(d.id));
+  if (!remaining.length) return;
+  const pick = remaining[Math.floor(Math.random() * remaining.length)];
+  game.hintsLeft -= 1;
+  game.hintsUsed += 1;
+  game.score = Math.max(0, game.score - 50);
+  game.hintId = pick.id;
+  game.hintUntil = now + 3400;
+  game.message = 'The ivory lens circles something…';
+  audio.hint();
+}
+
+function activate(id, now) {
+  audio.ensure();
+  audio.startAmbience();
+  if (id.startsWith('level:')) {
+    const i = Number(id.slice(6));
+    if (i < game.unlocked) {
+      audio.click();
+      startLevel(i);
+    }
+    return;
+  }
+  switch (id) {
+    case 'play': {
+      audio.click();
+      startLevel(Math.min(game.unlocked - 1, LEVELS.length - 1));
+      break;
+    }
+    case 'hint': useHint(now); break;
+    case 'lens':
+      game.lens = !game.lens;
+      audio.click();
+      break;
+    case 'pause':
+      if (game.screen === 'playing') { game.screen = 'paused'; audio.click(); }
+      break;
+    case 'resume':
+      if (game.screen === 'paused') { game.screen = 'playing'; audio.click(); }
+      break;
+    case 'restart':
+      audio.click();
+      startLevel(game.levelIndex);
+      break;
+    case 'next':
+      audio.click();
+      startLevel(game.levelIndex + 1);
+      break;
+    case 'menu':
+    case 'menu2':
+      audio.click();
+      game.screen = 'menu';
+      break;
+    case 'mute':
+      game.muted = !game.muted;
+      audio.setMuted(game.muted);
+      break;
+    default:
+      break;
+  }
+}
+
+// ----------------------------------------------------------------- input
+function toCanvas(evt) {
   const rect = canvas.getBoundingClientRect();
   return {
-    x: ((event.clientX - rect.left) / rect.width) * VIEW_W,
-    y: ((event.clientY - rect.top) / rect.height) * VIEW_H,
+    x: ((evt.clientX - rect.left) / rect.width) * W,
+    y: ((evt.clientY - rect.top) / rect.height) * H,
   };
 }
-canvas.addEventListener('mousemove', (event) => {
-  const p = canvasPoint(event);
+
+canvas.addEventListener('pointermove', (evt) => {
+  const p = toCanvas(evt);
   game.mouse.x = p.x;
   game.mouse.y = p.y;
 });
-canvas.addEventListener('mousedown', (event) => {
-  const p = canvasPoint(event);
+
+canvas.addEventListener('pointerdown', (evt) => {
+  const p = toCanvas(evt);
   game.mouse.x = p.x;
   game.mouse.y = p.y;
-  audio.ensureContext();
-  for (let i = game.buttons.length - 1; i >= 0; i--) {
-    const b = game.buttons[i];
+  game.mouse.down = true;
+  audio.ensure();
+  if (evt.button === 2) {
+    game.lensHeld = true;
+    return;
+  }
+  if (evt.button !== 0) return;
+  const now = performance.now();
+  for (let i = buttons.length - 1; i >= 0; i--) {
+    const b = buttons[i];
     if (p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) {
-      audio.playClick();
-      b.action();
+      if (!b.disabled) activate(b.id, now);
       return;
     }
   }
-  const spot = toPanelCoords(p.x, p.y);
-  if (spot) {
-    game.crosshair.side = spot.side;
-    game.crosshair.x = spot.x;
-    game.crosshair.y = spot.y;
-    guessAt(spot.side, spot.x, spot.y);
+  if (game.screen !== 'playing') return;
+  for (const side of [0, 1]) {
+    const lx = p.x - PANEL_X[side];
+    const ly = p.y - PANEL_Y;
+    if (lx >= 0 && lx <= PW && ly >= 0 && ly <= PH) {
+      guess(side, lx, ly, now);
+      return;
+    }
   }
 });
-window.addEventListener('keydown', (event) => {
-  const key = event.key.toLowerCase();
-  if (key === 'shift') game.shiftHeld = true;
-  const step = event.shiftKey ? 26 : 13;
-  const move = (dx, dy) => {
-    game.crosshair.active = true;
-    game.crosshair.x = Math.max(8, Math.min(PANEL_W - 8, game.crosshair.x + dx));
-    game.crosshair.y = Math.max(8, Math.min(PANEL_H - 8, game.crosshair.y + dy));
-    event.preventDefault();
+
+window.addEventListener('pointerup', (evt) => {
+  game.mouse.down = false;
+  if (evt.button === 2) game.lensHeld = false;
+});
+
+canvas.addEventListener('contextmenu', (evt) => evt.preventDefault());
+
+window.addEventListener('keydown', (evt) => {
+  const now = performance.now();
+  const key = evt.key.toLowerCase();
+  if (key === 'm') { activate('mute', now); return; }
+  if (game.screen === 'menu') {
+    if (key === 'enter' || key === ' ') activate('play', now);
+    const n = Number(key);
+    if (n >= 1 && n <= LEVELS.length && n <= game.unlocked) startLevel(n - 1);
+    return;
+  }
+  if (key === 'escape') {
+    if (game.screen === 'paused') game.screen = 'playing';
+    else if (game.screen === 'playing') game.screen = 'menu';
+    else game.screen = 'menu';
+    return;
+  }
+  if (key === 'p') {
+    if (game.screen === 'playing') game.screen = 'paused';
+    else if (game.screen === 'paused') game.screen = 'playing';
+    return;
+  }
+  if (key === 'r' && game.screen !== 'menu') { startLevel(game.levelIndex); return; }
+  if (key === 'n' && game.screen === 'won' && game.levelIndex < LEVELS.length - 1) {
+    startLevel(game.levelIndex + 1);
+    return;
+  }
+  const n = Number(key);
+  if (n >= 1 && n <= LEVELS.length && n <= game.unlocked && game.screen === 'playing') {
+    startLevel(n - 1);
+    return;
+  }
+  if (game.screen !== 'playing') return;
+  if (key === 'h') useHint(now);
+  if (key === 'l') game.lens = !game.lens;
+});
+
+// ------------------------------------------------------------ shot mode
+// Deterministic gallery states for the dossier screenshots: mid-hunt, with
+// gold rings already earned, the counter live, and the ivory lens out.
+function setupShot(n) {
+  game.shot = n;
+  game.unlocked = LEVELS.length;
+  const presets = {
+    1: { level: 0, found: 4, score: 1850, combo: 4, timeLeft: 187, label: 3 },
+    2: { level: 2, found: 3, score: 1325, combo: 3, timeLeft: 164, label: 2, hint: true, lensAt: [302, 332] },
+    3: { level: 3, found: 5, score: 2640, combo: 5, timeLeft: 142, label: 4 },
+    4: { level: 5, found: 4, score: 1980, combo: 2, timeLeft: 121, label: 1, hint: true, hintIndex: 10 },
   };
-  if (key === 'arrowleft' || key === 'a') move(-step, 0);
-  else if (key === 'arrowright' || key === 'd') move(step, 0);
-  else if (key === 'arrowup' || key === 'w') move(0, -step);
-  else if (key === 'arrowdown' || key === 's') move(0, step);
-  else if (key === 'tab') {
-    game.crosshair.side = 1 - game.crosshair.side;
-    game.crosshair.active = true;
-    event.preventDefault();
-  } else if (key === 'enter' || key === ' ') {
-    if (game.mode === 'title') startPlay(game.sceneIndex);
-    else if (game.mode === 'play') guessAt(game.crosshair.side, game.crosshair.x, game.crosshair.y);
-    event.preventDefault();
-  } else if (key === 'h') askMiso();
-  else if (key === 'm') game.magnifier = !game.magnifier;
-  else if (key === 'r') remixRun();
-  else if (key === 'p' || key === 'escape') togglePause();
-  else if (key >= '1' && key <= '6') startPlay(Number(key) - 1);
-});
-window.addEventListener('keyup', (event) => {
-  if (event.key.toLowerCase() === 'shift') game.shiftHeld = false;
-});
+  const preset = presets[n] || presets[1];
+  startLevel(preset.level);
+  const lv = level();
+  for (let i = 0; i < preset.found; i++) game.found.add(lv.diffs[i].id);
+  game.score = preset.score;
+  game.combo = preset.combo;
+  game.bestCombo = preset.combo;
+  game.timeLeft = preset.timeLeft;
+  game.elapsed = lv.time - preset.timeLeft;
+  game.hintsLeft = preset.hint ? 2 : 3;
+  game.hintsUsed = preset.hint ? 1 : 0;
+  game.lastLabel = lv.diffs[preset.label].label;
+  game.lastLabelAt = performance.now() + 3600000; // keep the label up for the shot
+  if (preset.hint) {
+    const target = lv.diffs[preset.hintIndex == null ? preset.found + 1 : preset.hintIndex];
+    game.hintId = target.id;
+    game.hintUntil = performance.now() + 60000;
+  }
+  if (preset.lensAt) {
+    game.lens = true;
+    game.mouse.x = PANEL_X[0] + preset.lensAt[0];
+    game.mouse.y = PANEL_Y + preset.lensAt[1];
+  }
+  game.screen = 'playing';
+}
 
-// --------------------------------------------------------------------- loop
+// ------------------------------------------------------------------ loop
+let lastTick = performance.now();
+let lastSecond = -1;
 
-let lastFrame = performance.now();
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame) / 1000);
-  lastFrame = now;
-  game.buttons = [];
-  drawBackdrop(shotMode ? 1200 : now);
-  drawHeader(now);
-  drawPanels(shotMode ? 1200 : now);
-  if (!shotMode) drawParticles(dt);
-  drawMagnifier();
-  drawFooter(shotMode ? 0 : now);
-  if (game.mode === 'title') drawTitleOverlay();
-  else if (game.mode === 'menu') drawMenuOverlay();
-  else if (game.mode === 'pause') drawPauseOverlay();
-  else if (game.mode === 'complete') drawCompleteOverlay(now);
-  if (!shotMode) window.requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - lastTick) / 1000);
+  lastTick = now;
+  buttons.length = 0;
+
+  if (game.screen === 'playing' && !game.shot) {
+    game.timeLeft -= dt;
+    game.elapsed += dt;
+    const sec = Math.ceil(game.timeLeft);
+    if (sec !== lastSecond) {
+      lastSecond = sec;
+      if (sec <= 10 && sec > 0) audio.tick();
+    }
+    if (game.timeLeft <= 0) {
+      game.timeLeft = 0;
+      loseLevel();
+    }
+  }
+  game.marks = game.marks.filter((mk) => now < mk.until);
+  game.bursts = game.bursts.filter((b) => now - b.t0 < 800);
+
+  ctx.save();
+  if (now < game.shakeUntil) {
+    const amp = 5 * ((game.shakeUntil - now) / 320);
+    ctx.translate(Math.sin(now / 22) * amp, Math.cos(now / 27) * amp * 0.6);
+  }
+
+  if (game.screen === 'menu') {
+    drawMenu(now);
+  } else {
+    drawWall(now);
+    drawCase(0, now);
+    drawCase(1, now);
+    drawHud(now);
+    drawControls(now);
+    drawLens();
+    if (game.screen === 'paused') drawPaused();
+    else if (game.screen === 'won') drawWon(now);
+    else if (game.screen === 'lost') drawLost();
+  }
+  ctx.restore();
+  requestAnimationFrame(frame);
 }
 
-if (shotMode) {
-  setupShot();
-  frame(1200);
-} else if (params.get('scene')) {
-  const wanted = Math.max(1, Math.min(SCENES.length, Number(params.get('scene')) || 1));
-  dealRun(wanted - 1, freshSeed());
-  game.mode = 'play';
-  window.requestAnimationFrame(frame);
+// ------------------------------------------------------------------ boot
+loadProgress();
+const shotParam = new URLSearchParams(window.location.search).get('shot');
+if (shotParam) {
+  setupShot(clamp(parseInt(shotParam, 10) || 1, 1, 4));
 } else {
-  dealRun(0, freshSeed());
-  game.mode = 'title';
-  window.requestAnimationFrame(frame);
+  game.panels = [renderPanel(LEVELS[0], false), renderPanel(LEVELS[0], true)];
 }
+requestAnimationFrame(frame);

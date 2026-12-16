@@ -1,11 +1,12 @@
-// The Midnight Bakery: Spot the Crumbs — entry hand-in program.
+// The Porcelain Menagerie — entry hand-in program.
 //
 // The playable game lives in game/ beside this file: plain static files a
-// desktop browser loads offline (game/index.html plus its ES modules, no
-// library, no network request). This program copies game/ and screenshots/
-// into the output directory (MAKEFUN_OUTPUT_DIR, or /output in the grader)
-// and writes dossier.json there with the vendored make.fun library, so the
-// judge reads exactly the sources and screenshots that ship.
+// desktop browser loads offline (game/index.html plus its ES modules and
+// stylesheet, no library, no network request). This program copies game/
+// and screenshots/ into the output directory (MAKEFUN_OUTPUT_DIR, or
+// /output in the grader) and writes dossier.json there with the vendored
+// make.fun library, so the judge reads exactly the sources and screenshots
+// that ship.
 //
 // Local check:  mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
