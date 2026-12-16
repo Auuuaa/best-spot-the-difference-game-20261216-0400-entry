@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Midnight Bakery — Spot the Crumbs</title>
+<meta name="description" content="A cosy spot-the-difference game in six hand-painted bakery rooms. Compare before and after midnight, find every change, and ask Miso the cat for hints.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="bakery-shell">
+  <canvas id="stage" width="1280" height="720" aria-label="The Midnight Bakery spot-the-difference game canvas"></canvas>
+  <p class="sr-only">
+    Two near-identical bakery pictures sit side by side. Click a difference in either picture,
+    or move the crosshair with the arrow keys or WASD and press Enter. Press H for a hint from
+    Miso the cat, hold Shift for the magnifier, R to remix, 1 to 6 to change room, P to pause.
+  </p>
+</main>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
